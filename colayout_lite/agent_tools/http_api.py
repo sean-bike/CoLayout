@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Thread, Lock
 from PySide6.QtCore import QObject, Signal, Slot, Qt, QTimer
 from collections import deque
+from time import perf_counter
 from ..transactions import write_json_atomic
 
 
@@ -69,6 +70,7 @@ class QtDispatcher(QObject):
                 if request in self.pending:self.pending.remove(request)
                 return
             request['running'] = True
+            request['queue_s'] = perf_counter() - request['queued_at']
             request.setdefault('started', Event()).set()
         deferred=False
         try:
@@ -121,7 +123,7 @@ class QtDispatcher(QObject):
                         'job_id': payload.get('arguments', {}).get('job_id')}}}
 
     def call(self, payload):
-        request = {**payload, 'done': Event(), 'started': Event(), 'running': False}
+        request = {**payload, 'done': Event(), 'started': Event(), 'running': False, 'queued_at': perf_counter()}
         with self.lock:
             if self.closed:
                 return self.not_started(payload, 'APP_CLOSED', 'APP 已关闭，本次请求未执行。')
@@ -148,7 +150,13 @@ class QtDispatcher(QObject):
                     'message': '保留同一 request_id 查询；不要另发重复编辑。',
                 },
             }
-        return request['response']
+        response = request['response']
+        if payload['tool'] == 'edit_region' and response.get('ok') and self.audit:
+            job_id = response['result'].get('job_id')
+            if job_id:
+                self.rejected.emit({'event': 'edit_dispatch', 'job_id': job_id,
+                                    'request_id': payload['request_id'], 'queue_s': request['queue_s']})
+        return response
 
     def close(self):
         self.pump.stop();self.ready.clear()

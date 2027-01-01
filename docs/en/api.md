@@ -41,6 +41,12 @@ The API intentionally does not expose arbitrary Python/SKILL, direct Bridge acce
 
 The process editor's drawing/layers page has an unchecked-by-default “允许 Agent 使用算法自动布线” option; legacy configurations also default to disabled. It gates only route_region: disabled tools disappear from live discovery and generate/recheck/apply return AGENT_AUTOROUTE_DISABLED. Existing jobs may still use status/discard, and original idempotent receipts remain valid. Human UI autorouting and Agent arrange/align/auto-via/multilayer-path helpers remain available. inspect_region(kind=rules) reports agent_autoroute_enabled; routing layer/via data remains readable but is not permission. process_configuration.submit cannot change the flag: omission preserves the human choice, changes return AGENT_PERMISSION_UI_ONLY. Imported shared configurations default to disabled until a local human enables and saves them.
 
+For asynchronous direct edits, poll `edit_region(mode="status", job_id=...)` for progress and the final receipt with `result.performance`. Reuse the job ID after a timeout. Count the completed edit once. Each successful dispatch logs Qt queue time as `edit_dispatch.queue_s`.
+
+- `snapshot_s`, `process_s`, `decode_s` and `adopt_s` measure snapshot creation, worker round trip, decoding and owner-thread adoption in seconds. The round trip includes load, preparation and serialization. Adoption includes merge, publish and UI notification, excluding later paints. Avoid summing nested timings.
+- `policy_index_s`, `collision_s` and `undo_s` accumulate policy indexing, collision checks and undo history maintenance. `object_scan_visits` counts visits across validation passes. `changed_intent_nets` counts net intents of changed shapes. Run `check_region` separately for DRC and physical connectivity. Edits omit timings for checks they do not perform.
+- `worker_peak_bytes` measures the worker peak for this job. `app_peak_bytes` measures the APP process lifetime peak.
+
 edit_region tighten_region/tighten_child_region share the human tightening implementation. Around contents and direct-child PIN extents, each axis reserves half the largest own/direct-child PIN dimension plus 10% (at least one manufacturing grid step), rounded outward. padding_um adds extra clearance; pin_clearance_um reports the automatic margin. Tightening only shrinks within the original frame, preserves native geometry and PIN mode, and adds no insufficient-margin warning for an already tight frame.
 
 ## Identity, revision and jobs

@@ -24,10 +24,11 @@ def windows_for(workspace,uid):
     return [row for row in workspace.local_data.native_routing_windows.values() if row.owner_uid==uid]
 
 
-def blocked_geometry(workspace,uid,layer,bounds,objects=None):
+def blocked_geometry(workspace,uid,layer,bounds,objects=None,*,windows=None):
     """Subtract only this owner's enabled windows; other obstacles are untouched."""
     obstacle=polygon_box(*bounds[0],*bounds[1])
-    openings=[polygon_box(*b[0],*b[1]) for row in windows_for(workspace,uid)
+    if windows is None:windows=windows_for(workspace,uid)
+    openings=[polygon_box(*b[0],*b[1]) for row in windows
               if row.enabled and layer in row.layers
               for b in [world_bounds(workspace,row,objects)]]
     return obstacle.difference(unary_union(openings)) if openings else obstacle
@@ -84,14 +85,19 @@ class NativeRoutingWindows:
         from .regions.actions import RegionActions
         RegionActions(self.editor)._publish(native_routing_windows=rows)
 
-    def create(self,uid,bounds,layers,*,name='布线豁免',note='',enabled=True):
+    def prepare_create(self,uid,bounds,layers,*,name='布线豁免',note='',enabled=True):
         obj=self.target(uid)
         from .regions.actions import RegionActions
         bbox=RegionActions(self.editor).snap_box(bounds)
-        row=NativeRoutingWindow(id='native-window-'+uuid4().hex,owner_uid=uid,
+        return NativeRoutingWindow(id='native-window-'+uuid4().hex,owner_uid=uid,
             bbox=local_bounds(obj,bbox),layers=tuple(dict.fromkeys(layers)),
             name=name.strip(),note=note,enabled=enabled)
-        self._publish({**self.editor.w.local_data.native_routing_windows,row.id:row})
+    def add_windows(self, rows):
+        self._publish({**self.editor.w.local_data.native_routing_windows, **{row.id:row for row in rows}})
+
+    def create(self,uid,bounds,layers,*,name='布线豁免',note='',enabled=True):
+        row=self.prepare_create(uid,bounds,layers,name=name,note=note,enabled=enabled)
+        self.add_windows([row])
         return row.id
 
     def update(self,ident,*,bounds=None,layers=None,name=None,note=None,enabled=None):

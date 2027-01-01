@@ -1,6 +1,8 @@
 """Private local-batch process: no server IO and no live Editor access."""
 import json
 import sys
+from time import perf_counter
+from .. import edit_metrics
 from pathlib import Path
 from ..document import load_document, save_document
 from ..transactions import write_json_atomic
@@ -10,10 +12,12 @@ from ..autoroute import runner
 
 
 def prepare(source, profile, region_id, args, folder, cancelled):
+    started = perf_counter()
     folder.mkdir(parents=True, exist_ok=True)
     save_document(folder / 'source.colayout.json', source, profile)
     request, output = folder / 'batch.json', folder / 'result.json'
     write_json_atomic(request, {'region_id': region_id, 'edit': args.model_dump(exclude={'session_token'})})
+    submitted = perf_counter()
     try:
         data = runner.run([runner.python_executable(), '-X', 'utf8', '-m',
                            'colayout_lite.agent_tools.batch_worker', str(request), str(output)],
@@ -26,6 +30,7 @@ def prepare(source, profile, region_id, args, folder, cancelled):
             exc.details = {**nested, **exc.details}
         exc.details['edit_applied'] = False
         raise
+    received = perf_counter()
     old = {op.uid: op for op in source.operations}
     operations = [Operation.model_validate(row) for row in data['operations']]
     candidate = source.model_copy(update={
@@ -33,6 +38,10 @@ def prepare(source, profile, region_id, args, folder, cancelled):
         'local_data': LocalData.model_validate(data['local_data']),
         'guard_previews': {k: v for k, v in source.guard_previews.items() if k not in data['removed_guards']},
     })
+    metrics = data['result']['performance']
+    metrics.update(json.loads((folder / 'serialization.json').read_text(encoding='utf8')))
+    metrics.update(snapshot_s=submitted-started, process_s=received-submitted,
+                   decode_s=perf_counter()-received)
     return candidate, data['result']
 
 
@@ -45,14 +54,27 @@ def main():
         args = Edit.model_validate({**data['edit'], 'session_token': 'private-batch-worker'})
         if not eligible(args):
             raise LiteError('INVALID_BATCH_WORKER_INPUT')
+        started = perf_counter()
         source, profile = load_document(request.parent / 'source.colayout.json')
-        candidate, result = prepare_local(source, profile, data['region_id'], args.operations)
-        write_json_atomic(output, {
+        metrics = {'load_s': perf_counter()-started, 'source_operations': len(source.operations),
+                   'source_windows': len(source.local_data.native_routing_windows)}
+        started = perf_counter()
+        with edit_metrics.recording(metrics):
+            candidate, result = prepare_local(source, profile, data['region_id'], args.operations, timings=metrics)
+        metrics['prepare_s'] = perf_counter()-started
+        started = perf_counter()
+        payload = {
             'operations': [op.model_dump(mode='json') for op in candidate.operations],
             'local_data': candidate.local_data.model_dump(mode='json'),
             'removed_guards': sorted(source.guard_previews.keys() - candidate.guard_previews.keys()),
             'result': result,
-        })
+        }
+        metrics['result_models_s'] = perf_counter()-started
+        metrics['worker_peak_bytes'] = edit_metrics.peak_bytes()
+        result['performance'] = metrics
+        started = perf_counter()
+        write_json_atomic(output, payload, compact=True)
+        write_json_atomic(request.parent / 'serialization.json', {'serialize_write_s': perf_counter()-started})
         return 0
     except Exception as exc:
         write_json_atomic(output, {'error': {'code': getattr(exc, 'code', 'BATCH_EDIT_FAILED'),

@@ -1,6 +1,8 @@
 """Shared owner-thread adoption for computed local edits; no worker/executor policy."""
 
 from weakref import ref
+from time import perf_counter
+from .. import edit_metrics
 from ..model import LiteError
 from ..scope_state import fingerprint
 from ..workspace_delta import merge
@@ -21,11 +23,15 @@ def adopt_edit(
     editor = lease.editor
     with session.actor(lease, editor.w.revision):
         if changed:
+            started = perf_counter()
             merged = merge(source, candidate, editor.w)
             if validate is not None:
                 validate(merged)
             editor.publish(merged)
             lease.history.append(editor.history_token())
+            edit_metrics.elapsed(edit_metrics.current.get(), 'merge_publish_s', started)
+        refresh = perf_counter()
+    edit_metrics.elapsed(edit_metrics.current.get(), 'ui_notify_s', refresh)
     job.source_ref = ref(editor.w)
     job.source_revision = editor.w.revision
     job.scope_fingerprint = fingerprint(editor.w, lease.region_id)

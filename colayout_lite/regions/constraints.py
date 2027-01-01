@@ -7,6 +7,8 @@ from ..geometry import shape_figure,via_figures
 from ..materials import polygon_from_figure,apply_delta,placement_delta
 from ..model import LiteError
 from ..interface_layers import layers as interface_layers
+from .. import edit_metrics
+from time import perf_counter
 
 
 def _shape_rows(obj,profile):
@@ -41,17 +43,31 @@ def _native_access(w,uid,layer,net,objects=None,*,pin_rows=None):
 class PolicyGeometry:
     """Geometry shared by one validation, never retained across workspace edits."""
     def __init__(self,w,profile,objects=None):
+        started=perf_counter()
+        self.metrics=edit_metrics.current.get()
         from ..editor import projected
         self.w=w;self.profile=profile;self.objects=projected(w) if objects is None else objects
         self.obstacles={};self.native=[];default=metals(profile)
-        self.native_base={};self.native_access={};self.pin_rows={};self.spatial={}
+        from shapely import STRtree
+        self.native_base={};self.native_access={};self.pin_rows={}
+        self.windows={}
+        for row in w.local_data.native_routing_windows.values():
+            self.windows.setdefault(row.owner_uid, []).append(row)
+        self.missing_bounds=[]
         for pin in w.baseline.pins:
             uid=pin.get('instance_uid')
             if isinstance(uid,str):self.pin_rows.setdefault(uid,[]).append(pin)
         if w.layout_connectivity:
             for uid,inst in w.layout_connectivity.instances.items():
                 if inst.black_box and uid in self.objects:
-                    self.native.append((uid,w.local_data.native_blocked_layers.get(uid,default),object_bounds(w,self.objects[uid],profile)))
+                    blocked=w.local_data.native_blocked_layers.get(uid,default)
+                    bounds=object_bounds(w,self.objects[uid],profile)
+                    if bounds is None:
+                        self.missing_bounds.append((uid,blocked))
+                    else:
+                        self.native.append((uid,blocked,bounds))
+        self.spatial=STRtree([box(*b[0],*b[1]) for _,_,b in self.native])
+        edit_metrics.elapsed(self.metrics,'policy_index_s',started)
 
     def for_net(self,scope,layer,net):
         key=(scope,layer,net)
@@ -68,29 +84,31 @@ class PolicyGeometry:
             access=[box(*p.bbox[0],*p.bbox[1]) for p in child.pins.values() if layer in interface_layers(p,self.profile) and p.fixed and net==p.net]
             if access:g=g.difference(unary_union(access))
             rows.append((child.id,g,'子操作区黑盒'))
-        for uid,blocked,bounds in self.native:
+        missing=[uid for uid,blocked in self.missing_bounds if layer in blocked]
+        self.obstacles[key]=(rows,missing)
+        return rows,missing
+
+    def candidates(self,scope,layer,net,geometry):
+        # Windows and PIN exemptions can only shrink a native obstacle.
+        fixed,missing=self.for_net(scope,layer,net)
+        rows=list(fixed)
+        w=self.w
+        for index in sorted(self.spatial.query(geometry)):
+            uid,blocked,bounds=self.native[index]
             if layer not in blocked:continue
-            if bounds is None:missing.append(uid);continue
+            if self.metrics is not None:
+                self.metrics['native_candidates']=self.metrics.get('native_candidates',0)+1
             from ..native_routing_windows import blocked_geometry
             base_key=(uid,layer);access_key=(uid,layer,net)
             if base_key not in self.native_base:
-                self.native_base[base_key]=blocked_geometry(w,uid,layer,bounds,self.objects)
+                self.native_base[base_key]=blocked_geometry(w,uid,layer,bounds,self.objects,windows=self.windows.get(uid,()))
             if access_key not in self.native_access:
                 g=self.native_base[base_key]
                 access=_native_access(w,uid,layer,net,self.objects,pin_rows=self.pin_rows.get(uid,()))
                 self.native_access[access_key]=g.difference(unary_union(access)) if access else g
             g=self.native_access[access_key]
             rows.append((uid,g,'Virtuoso 黑盒模块'))
-        self.obstacles[key]=(rows,missing);return rows,missing
-
-    def candidates(self,scope,layer,net,geometry):
-        """Broad phase only: exact intersections and their order stay unchanged."""
-        from shapely import STRtree
-        key=(scope,layer,net)
-        rows,missing=self.for_net(scope,layer,net)
-        if key not in self.spatial:self.spatial[key]=STRtree([row[1] for row in rows])
-        indices=sorted(self.spatial[key].query(geometry))
-        return [rows[i] for i in indices],missing
+        return rows,missing
 
 
 def violations(w,profile,obj,scope_id=None,*,context=None):
@@ -98,7 +116,7 @@ def violations(w,profile,obj,scope_id=None,*,context=None):
     if not obj.shape and not obj.mpp:return []
     result=[];context=context or PolicyGeometry(w,profile)
     if context.w is not w or context.profile is not profile:raise ValueError('Policy geometry belongs to a different workspace or technology')
-    if not context.native and not w.local_data.keepouts and not any(r.blocked_layers for r in children(w,scope_id)):
+    if not context.native and not context.missing_bounds and not w.local_data.keepouts and not any(r.blocked_layers for r in children(w,scope_id)):
         return []
     if obj.mpp:
         from ..mpp_geometry import rows
@@ -106,18 +124,23 @@ def violations(w,profile,obj,scope_id=None,*,context=None):
     else:geometry_rows=_shape_rows(obj,profile)
     net=(obj.shape.net_intent if obj.shape else None) or obj.observed_net
     for layer,geometry in geometry_rows:
+        started=perf_counter()
         obstacles,missing=context.candidates(scope_id,layer,net,geometry)
         result.extend({'object_id':obj.uid,'blocker_id':uid,'layer':layer,'reason':'原生模块缺少边界'} for uid in missing)
         for ident,obstacle,reason in obstacles:
             hit=geometry.intersection(obstacle)
             if not hit.is_empty and hit.area>1e-9:
                 result.append({'object_id':obj.uid,'blocker_id':ident,'layer':layer,'reason':reason,'bbox':list(hit.bounds)})
+        edit_metrics.elapsed(context.metrics,'collision_s',started)
     return result
 
 
 def validate_edit(before,after,profile,scope_id,*,region_transforms=None):
     from ..editor import projected
     old=projected(before);new=projected(after);owners=owner_map(before);regions=dict(after.local_data.regions)
+    metrics=edit_metrics.current.get()
+    if metrics is not None:
+        metrics['object_scan_visits']=metrics.get('object_scan_visits',0)+len(old.keys()|new.keys())
     moved=set()
     if region_transforms:
         from .transforms import verify_transforms

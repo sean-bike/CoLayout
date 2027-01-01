@@ -9,9 +9,13 @@ from .model import Object, Shape, Placement, Operation, Workspace, LiteError, di
 from .geometry import transform_shape
 from .permissions import delete_exception
 from .geometry_memo import GeometryMemo
+from . import edit_metrics
+from time import perf_counter
 
 _projection_cache = GeometryMemo(sources=4, entries=2)
-_operation_object_cache = GeometryMemo(sources=3, entries=4096)
+# Sequential projections revisit every operation. A smaller LRU than the
+# document evicts the entire previous pass before any of it can be reused.
+_operation_object_cache = GeometryMemo(sources=3, entries=16384)
 
 
 def _created_object(baseline, op):
@@ -233,6 +237,7 @@ class Editor:
             for ident,matrix in matrices.items():
                 self._batch_transforms[ident]=compose(matrix,self._batch_transforms.get(ident,(1,0,0,1,0,0)))
         before = self.w
+        history_start = perf_counter()
         self._undo.append(
             _HistoryEntry(self.w, {ident: inverse(matrix) for ident, matrix in matrices.items()})
         )
@@ -247,6 +252,7 @@ class Editor:
             }
         )
         if self._undo:self._undo[-1]=replace(self._undo[-1],after=self._workspace)
+        edit_metrics.elapsed(edit_metrics.current.get(), 'undo_s', history_start)
         self.work_sessions.moved(before, matrices)
         self._notify(before)
 

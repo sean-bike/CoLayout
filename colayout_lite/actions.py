@@ -202,9 +202,11 @@ class ActionResult:
 class Actions:
     def __init__(self,editor:Editor):self.editor=editor
 
-    def execute(self,action,params,uid=None,*,adapter=None,progress=None):
+    def execute(self,action,params,uid=None,*,adapter=None,progress=None,prepare_shape=False):
         if action not in FIELDS:raise LiteError('UNKNOWN_ACTION')
-        e=self.editor;p=e.profile;objects=projected(e.w);obj=objects.get(uid)
+        if prepare_shape and action not in ('create_rect','create_via'):
+            raise LiteError('INVALID_ARGUMENTS')
+        e=self.editor;p=e.profile;obj=projected(e.w).get(uid) if uid is not None else None
         accepted=allowed_fields(action,obj)
         if set(params)-accepted:raise LiteError('UNKNOWN_ARGUMENT','不适用于当前操作/类型的参数：'+','.join(sorted(set(params)-accepted)))
         if action in ('create_path90','create_path45','create_pathseg90','create_pathseg45') and 'width' not in params:
@@ -215,7 +217,8 @@ class Actions:
         allowed,reason=availability(action,obj)
         if not allowed:raise LiteError('ACTION_NOT_APPLICABLE',reason)
         before=describe(obj,p) if not action.startswith('create_') else '无（创建新对象）'
-        start_revision=e.w.revision;old_ops={o.uid:o for o in e.w.operations}
+        start_revision=e.w.revision
+        if not prepare_shape:old_ops={o.uid:o for o in e.w.operations}
         def length(key):
             if key not in params:raise LiteError('MISSING_ARGUMENT',key)
             return dbu(params[key],p)
@@ -250,7 +253,10 @@ class Actions:
             diagonal=kind=='pathSeg' and all(a!=b for a,b in zip(*(points or shape.points)))
             return wire_distance(params['width'],p,diagonal=diagonal,width=True)
         if action=='create_rect':
-            x,y=xy();uid=e.create(Shape(kind='rect',lpp=params['lpp'],bbox=((x,y),(x+length('width'),y+length('height'))),net_intent=params.get('net_intent')))
+            x,y=xy()
+            spec=Shape(kind='rect',lpp=params['lpp'],bbox=((x,y),(x+length('width'),y+length('height'))),net_intent=params.get('net_intent'))
+            if prepare_shape:return spec
+            uid=e.create(spec)
         elif action in ('create_path90','create_path45','create_pathseg90','create_pathseg45'):
             points=pts();kind=wire_kind(action)
             uid=e.create(Shape(kind=kind,lpp=params['lpp'],points=points,width=native_width(points=points),
@@ -270,6 +276,7 @@ class Actions:
             origin=tuple(length(key) if key in params else old.origin[i] for i,key in enumerate(('x','y')))
             spec=Shape(kind='stdVia',origin=origin,orientation=params.get('orientation',old.orientation if old else 'R0'),
                 via_definition=definition,via_parameters=values,net_intent=params.get('net_intent',old.net_intent if old else None))
+            if prepare_shape:return spec
             if action=='create_via':uid=e.create(spec)
             else:e.apply([Operation(action='update',uid=uid,before=digest(obj.semantic()),shape=spec)])
         elif action=='move':

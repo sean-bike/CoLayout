@@ -41,6 +41,12 @@ API 不开放任意 Python/SKILL、直接 Bridge 访问、任意原生导入/同
 
 工艺库“绘图与图层”页的“允许 Agent 使用算法自动布线”默认不勾选，旧配置也按关闭处理。该权限只限制 route_region：关闭时不列入实时 tools，generate/recheck/apply 返回 AGENT_AUTOROUTE_DISABLED；已启动任务仍可 status/discard，原请求的幂等回执保留。人类 UI 自动布线以及 Agent 的排列、对齐、自动过孔、多层路径等工具不受影响。inspect_region(kind=rules) 返回 agent_autoroute_enabled；routing 层/孔参数仍可读取，但不代表授权。process_configuration.submit 无权改变权限，省略字段时保留人端选择，尝试改变返回 AGENT_PERMISSION_UI_ONLY。共享配置导入后默认关闭，须由本机人端勾选并审核保存。
 
+异步直接编辑批次完成后，`edit_region(mode="status", job_id=...)` 的 `result.performance` 给出秒数。按同一 job_id 查询进度和最终回执，超时后避免重交操作。审计日志的 `edit_dispatch.queue_s` 记录每次成功调度的 Qt 排队时间。一次编辑只统计一次完成回执。
+
+- `snapshot_s`、`process_s`、`decode_s`、`adopt_s` 分别记录快照、子进程往返、结果解码和主线程采用。子进程往返包含加载、准备与序列化写入，采用包含合并发布和 UI 通知。嵌套时长不能相加，UI 通知不含后续异步绘制。
+- `policy_index_s`、`collision_s`、`undo_s` 累计记录权限索引、碰撞判定和撤销历史维护。`object_scan_visits` 按校验轮次累计，`changed_intent_nets` 统计变化图形的网络意图。编辑未执行的 DRC 和物理连通性检查没有计时，仍需独立执行 `check_region`。
+- `worker_peak_bytes` 为本批子进程峰值，`app_peak_bytes` 为 APP 进程生命周期峰值。
+
 edit_region 的 tighten_region/tighten_child_region 与人端“收紧操作区”共用几何逻辑：按内容及直接子区 PIN 外形收紧，各轴自动预留自身/直接子区最大 PIN 尺寸的一半，再加 10%（至少一个制造网格），向外取整。padding_um 为额外叠加余量；返回 pin_clearance_um 为自动余量。仅在原框内收缩，不移动原生几何，不改变 PIN 模式，也不对已经过紧的原框额外提示余量不足。
 
 ## 身份、版本和任务

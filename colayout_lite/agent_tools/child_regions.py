@@ -152,7 +152,7 @@ OWN_ACTIONS = {
 MODELS.update({name:MODELS[target] for name,target in OWN_ACTIONS.items()})
 
 
-def execute(editor, action, params, uid):
+def execute(editor, action, params, uid, *, pending_windows=None):
     try:
         args = MODELS[action].model_validate(params)
     except ValidationError as exc:
@@ -170,13 +170,19 @@ def execute(editor, action, params, uid):
             b=tuple(dbu(v,editor.profile) for v in args.bounds_um)
             if b[0]>=b[2] or b[1]>=b[3]:raise LiteError('INVALID_BOUNDS')
         if action=='create_native_routing_window':
-            ident=service.create(uid,b,args.layers,name=args.name,note=args.note,enabled=args.enabled)
+            row=service.prepare_create(uid,b,args.layers,name=args.name,note=args.note,enabled=args.enabled)
+            if pending_windows is None:
+                service.add_windows([row])
+            else:
+                pending_windows.append(row)
+            ident=row.id
         elif action=='set_native_routing_window':
             ident=uid;service.update(ident,bounds=b,layers=args.layers,name=args.name,note=args.note,enabled=args.enabled)
         else:
             service.delete(uid)
             return {'created_uids':[],'deleted_uids':[uid],'native_geometry_changed':False}
-        row=editor.w.local_data.native_routing_windows[ident]
+        if action!='create_native_routing_window':
+            row=editor.w.local_data.native_routing_windows[ident]
         return {'created_uids':[ident] if action.startswith('create_') else [],
                 'changed_uids':[row.owner_uid,ident],'native_geometry_changed':False,
                 'routing_window':describe(editor.w,row,editor.profile)}
