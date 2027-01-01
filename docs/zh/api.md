@@ -37,6 +37,10 @@ APP 在 127.0.0.1 提供带身份验证的 HTTP 服务，将当前 URL/token 发
 | server_drc_region | 服务器区域检查、结果查询，以及当前操作区租约内按精确 `rule_id` 与具体理由临时豁免/取消豁免（`waive`/`unwaive`） |
 | release_region | 释放/阶段交接，或在证据通过后标记完成 |
 
+方位 PIN 模式下，边界标记不计入物理端点。若父级缺少实例端子或网络绑定，`check_region` 的 `connectivity.unresolved_pins` 按实例和端子列出 `missing_field`（`instTerm` 或 `instTerm.net`）和 `recovery_hint`。可用 PIN ID 查询 `net` 查看实际接触分量。`total_nets=0` 表示没有可检查的网络，无法判定开路或短路。
+
+若未绑定 PIN 与已知网络物理接触，按网查询会在 `unbound_contact_pin_ids` 列出它，并返回 `connected=false`。该 PIN 保留空网络。尚未接触的缺失端点需查全区 `unresolved_pins`，即使网络总数符合预期也要核对端点集合。
+
 API 不开放任意 Python/SKILL、直接 Bridge 访问、任意原生导入/同步、PCell 内部编辑或绕过人端开启 `agent_autoroute_enabled`。`process_configuration(action="approve")` 默认仍建议优先由人在 APP 审核；仅在无活跃操作区时允许经同一套完整校验启用，并保留 `agent-confirmed` 审计标记。
 
 工艺库“绘图与图层”页的“允许 Agent 使用算法自动布线”默认不勾选，旧配置也按关闭处理。该权限只限制 route_region：关闭时不列入实时 tools，generate/recheck/apply 返回 AGENT_AUTOROUTE_DISABLED；已启动任务仍可 status/discard，原请求的幂等回执保留。人类 UI 自动布线以及 Agent 的排列、对齐、自动过孔、多层路径等工具不受影响。inspect_region(kind=rules) 返回 agent_autoroute_enabled；routing 层/孔参数仍可读取，但不代表授权。process_configuration.submit 无权改变权限，省略字段时保留人端选择，尝试改变返回 AGENT_PERMISSION_UI_ONLY。共享配置导入后默认关闭，须由本机人端勾选并审核保存。

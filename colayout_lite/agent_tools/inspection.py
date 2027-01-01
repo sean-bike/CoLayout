@@ -276,8 +276,10 @@ def net(w, p, region_id, name=None,*,target=None,include_members=False,bounds_um
     if name is not None and name not in {row['net'] for row in report['nets']}:
         raise LiteError('NET_OUTSIDE_REGION', '网络不属于此操作区。')
     selected_names={name} if name is not None else None
+    selected_pin_ids=set()
     if target is not None:
         selected_pin_ids=set().union(*(graph['component_pins'].get(cid,set()) for cid in ids))
+        if target.kind=='pin':selected_pin_ids.add(target.id)
         selected_names={pin['net'] for pin in graph['pins'] if pin['id'] in selected_pin_ids and pin['net'] is not None}
         if target.kind=='net':selected_names.add(target.id)
         if target.kind=='pin':selected_names.update(pin['net'] for pin in graph['pins']+graph.get('directional_markers',[]) if pin['id']==target.id and pin['net'] is not None)
@@ -286,9 +288,13 @@ def net(w, p, region_id, name=None,*,target=None,include_members=False,bounds_um
         from ..connection_diagnostics import pin_issues
         report['region_totals'] = {'connected_nets': report['connected_nets'], 'total_nets': report['total_nets'],
                                    'complete': report['complete']}
-        diagnostics=pin_issues({**graph,'pins':[pin for pin in graph['pins'] if pin['net'] in selected_names]});diagnostics.pop('preparation_issues')
+        for row in report['nets']:
+            selected_pin_ids.update(row['unbound_contact_pin_ids'])
+        selected_pins = [pin for pin in graph['pins'] if pin['net'] in selected_names or pin['id'] in selected_pin_ids]
+        diagnostics=pin_issues({**graph,'pins':selected_pins});diagnostics.pop('preparation_issues')
         report.update(diagnostics)
-        report['unresolved_pins'] = [row for row in report['unresolved_pins'] if row['net'] in selected_names]
+        report['unresolved_pins'] = [row for row in report['unresolved_pins']
+                                     if row['net'] in selected_names or row['id'] in selected_pin_ids]
         report['shorts'] = [row for row in report['shorts'] if selected_names & set(row['nets'])]
         report['total_nets'] = len(report['nets'])
         report['connected_nets'] = sum(row['connected'] for row in report['nets'])

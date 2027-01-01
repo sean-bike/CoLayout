@@ -11,12 +11,35 @@ def matches_reference(path, name):
     return bool(path) and (path[0].instance==name or path_label(path)==name)
 
 
-def reference_gaps(circuit, inst, paths, terminal, reference_name=None):
+_UNBOUND_RECOVERY = (
+    '父级 Layout 已有子单元端口物理几何，但实例缺少 instTerm / 网络绑定。'
+    '请在 Virtuoso Layout XL 执行 Update Components and Nets，'
+    '或使用 CoLayout sync_from_schematic 更新父级网络绑定后重新读取。'
+)
+
+
+def _pin_geometry_summary(matching, scale):
+    layers = sorted({layer for pin in matching for layer, _ in pin.get('figures', ())})
+    figures = [
+        {'layer': layer, 'bbox_um': [v / scale for v in g.bounds]}
+        for pin in matching
+        for layer, g in pin.get('figures', ())
+    ]
+    return layers, figures
+
+
+def reference_gaps(circuit, inst, paths, terminal, reference_name=None, *,
+                   inst_pins=None, graph=None, scale=None):
     """Describe reference coverage, without creating native terminals or PINs.
 
     A binding identifies an instance, not equivalent terminal names or nets.
     Resolve the exact bound occurrence; a descendant never borrows its
     ancestor's interface, including in legacy snapshots without hierarchy.
+
+    When child master pin geometry already exists on the Layout canvas while
+    the parent instance lacks instTerm/net binding, expose those real pin IDs
+    and geometry as ``parent_net_missing`` / ``layout_net_unbound`` instead of
+    falsely reporting ``geometry_unavailable``.
     """
     if circuit is None:
         return [], []
@@ -45,15 +68,41 @@ def reference_gaps(circuit, inst, paths, terminal, reference_name=None):
                     references.append(evidence)
     rows = []
     for (name, member), references in sorted(missing.items()):
-        rows.append({'terminal': name, 'member': member, 'net': None, 'signal': None,
-                     'pin_ids': [], 'component_ids': [], 'other_nets': [], 'query': None,
-                     'contact_state': 'geometry_unavailable',
-                     'evidence_source': 'schematic_reference_only',
-                     'reason': 'layout_terminal_unavailable',
-                     'reference_terminals': references})
-        warnings.append({'kind': 'layout_terminal_unavailable', 'uid': inst.uid,
-                         'terminal': name, 'member': member,
-                         'reason': 'reference terminal has no same-named native terminal member; physical connection is unknown'})
+        matching = [pin for pin in (inst_pins or ()) if pin['name'] == member and pin.get('figures')]
+        if not matching and name != member:
+            matching = [pin for pin in (inst_pins or ()) if pin['name'] == name and pin.get('figures')]
+        if matching:
+            pin_ids = [pin['id'] for pin in matching]
+            components = (set().union(*(graph['pin_components'].get(pid, set()) for pid in pin_ids))
+                          if graph is not None else set())
+            other_nets = ({pin['net'] for pin in graph['pins']
+                           if any(cid in graph['pin_components'].get(pin['id'], set()) for cid in components)} - {None}
+                          if graph is not None else set())
+            row = {'terminal': name, 'member': member, 'net': None, 'signal': None,
+                   'pin_ids': pin_ids, 'component_ids': sorted(components), 'other_nets': sorted(other_nets),
+                   'query': {'kind': 'net', 'target': {'kind': 'pin', 'id': pin_ids[0]}} if len(pin_ids) == 1 else None,
+                   'contact_state': 'parent_net_missing',
+                   'evidence_source': 'layout_geometry_with_schematic_reference',
+                   'reason': 'layout_net_unbound',
+                   'recovery_hint': _UNBOUND_RECOVERY,
+                   'reference_terminals': references}
+            if scale:
+                layers, figures = _pin_geometry_summary(matching, scale)
+                row.update(layers=layers, figures=figures)
+            rows.append(row)
+            warnings.append({'kind': 'layout_net_unbound', 'uid': inst.uid,
+                             'terminal': name, 'member': member, 'pin_ids': pin_ids,
+                             'reason': 'parent instance lacks instTerm/net binding while child master pin geometry is present'})
+        else:
+            rows.append({'terminal': name, 'member': member, 'net': None, 'signal': None,
+                         'pin_ids': [], 'component_ids': [], 'other_nets': [], 'query': None,
+                         'contact_state': 'geometry_unavailable',
+                         'evidence_source': 'schematic_reference_only',
+                         'reason': 'layout_terminal_unavailable',
+                         'reference_terminals': references})
+            warnings.append({'kind': 'layout_terminal_unavailable', 'uid': inst.uid,
+                             'terminal': name, 'member': member,
+                             'reason': 'reference terminal has no same-named native terminal member; physical connection is unknown'})
     return rows, warnings
 
 
@@ -106,15 +155,22 @@ def query(w,p,rid,name,terminal=None,name_source='layout'):
                 other_nets={pin['net'] for pin in graph['pins'] if any(cid in graph['pin_components'].get(pin['id'],set()) for cid in components)}-{net,None}
                 unsupported=any(issues.get(pin['id'],{}).get('reason')=='gate_requires_metal' for pin in matching)
                 state=('unsupported_access' if unsupported else 'geometry_unavailable' if not matching or not any(pin['figures'] for pin in matching) else
-                    'unresolved_net' if net is None else 'shorted' if other_nets else 'partial' if partial else 'attached' if components else 'unattached')
+                    'parent_net_missing' if net is None else 'shorted' if other_nets else 'partial' if partial else 'attached' if components else 'unattached')
                 signal=t.member_signals.get(member) or signals.get(net)
                 if signal and net is not None:net_sets[signal].add(net)
-                candidate['terminals'].append({'terminal':t.name,'member':member,'net':net,'signal':signal,
+                row={'terminal':t.name,'member':member,'net':net,'signal':signal,
                     'pin_ids':[pin['id'] for pin in matching],'component_ids':sorted(components),'contact_state':state,
                     'evidence_source':'layout',
-                    'other_nets':sorted(other_nets),'query':{'kind':'net','target':{'kind':'pin','id':matching[0]['id']}} if len(matching)==1 else None})
+                    'other_nets':sorted(other_nets),'query':{'kind':'net','target':{'kind':'pin','id':matching[0]['id']}} if len(matching)==1 else None}
+                if state=='parent_net_missing':
+                    row.update(reason='layout_net_unbound',recovery_hint=_UNBOUND_RECOVERY)
+                if matching and any(pin.get('figures') for pin in matching):
+                    layers, figures = _pin_geometry_summary(matching, p.dbu_per_micron)
+                    row.update(layers=layers, figures=figures)
+                candidate['terminals'].append(row)
         missing,reference_warnings=reference_gaps(w.circuit,inst,bindings[uid],terminal,
-            name if name_source=='schematic' else None)
+            name if name_source=='schematic' else None,
+            inst_pins=pins[uid],graph=graph,scale=p.dbu_per_micron)
         candidate['terminals'].extend(missing)
         warnings.extend(reference_warnings)
         if not candidate['terminals']:candidate['status']='terminal_not_found'

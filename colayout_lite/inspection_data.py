@@ -10,13 +10,27 @@ from .model import MAX_DBU
 from .regions.query import object_bounds
 
 
-def terminal_net(w,uid,name):
+UNBOUND_RECOVERY = (
+    '先保存当前工作区副本，核对父级 Layout XL 的实例端子和网络。'
+    '在 Virtuoso 执行 Update Components and Nets 或使用 CoLayout sync_from_schematic，'
+    '核实绑定后重新读取并复查布线。'
+)
+
+
+def _terminal_binding(w,uid,name):
     inst=w.layout_connectivity.instances.get(uid) if w.layout_connectivity else None
     if inst:
         for term in inst.terminals.values():
-            if name in term.members:return term.members[name]
-            if name==term.name:return term.net
-    return None
+            if name in term.members or name == term.name:
+                net = term.members.get(name, term.net)
+                return net, 'instTerm.net' if net is None else None
+        return None, 'instTerm'
+    return None, None
+
+
+def terminal_net(w,uid,name):
+    raw,_=_terminal_binding(w,uid,name)
+    return raw
 
 
 def pins_for_view(w,p,uids,region_ids,*,include_top=True):
@@ -30,8 +44,10 @@ def pins_for_view(w,p,uids,region_ids,*,include_top=True):
         except (KeyError,ValueError,TypeError) as exc:
             warnings.append({'kind':'pin_geometry_missing','owner':uid,'terminal':name,'error':str(exc)});continue
         inst=objects[uid].attributes.get('name',uid[:8])
+        raw_net,missing_field=_terminal_binding(w,uid,name)
+        extra={'missing_field':missing_field} if missing_field else {}
         record=records.setdefault(key,{'id':key,'owner':uid,'name':name,'label':inst+'.'+name,
-            'net':terminal_net(w,uid,name),'local':False,'owner_bbox':object_bounds(w,objects[uid],p),'figures':[]})
+            'net':raw_net,'local':False,'owner_bbox':object_bounds(w,objects[uid],p),'figures':[],**extra})
         record['figures'].append((row['lpp'][0],g))
     if w.layout_connectivity:
         for uid in uids:

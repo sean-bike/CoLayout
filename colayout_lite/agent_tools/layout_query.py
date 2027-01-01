@@ -71,6 +71,8 @@ def pin_row(pin, scale, detail):
             for layer, g in pin['figures']
         ],
     }
+    if pin.get('missing_field'):
+        result['missing_field'] = pin['missing_field']
     if detail == 'summary':
         figures = result.pop('figures')
         bounds = [row['bbox_um'] for row in figures]

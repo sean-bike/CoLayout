@@ -1,7 +1,7 @@
 """Shared current-region connectivity and local checks; no router or GUI dependency."""
 
 from collections import defaultdict
-from .inspection_data import build_scope_graph
+from .inspection_data import build_scope_graph, UNBOUND_RECOVERY
 from .net_selection import index_contacts
 from .interface_access import scoped_figures
 from .drc.models import Region
@@ -40,28 +40,38 @@ def connectivity(graph):
     diagnostics = pin_issues(graph)
     preparation = diagnostics.pop('preparation_issues')
     nets = defaultdict(list)
-    unresolved = [
-        {
+    unresolved = []
+    for pin in graph['pins']:
+        if pin['net'] is not None and pin['figures']:
+            continue
+        row = {
             'id': pin['id'],
             'name': pin.get('display_name',pin.get('label', pin['id'])),
             'net': pin['net'],
             'reason': 'PIN 未归属 Layout 网络' if pin['net'] is None else 'PIN 缺少几何',
         }
-        for pin in graph['pins']
-        if pin['net'] is None or not pin['figures']
-    ]
+        if pin.get('missing_field'):
+            row.update(owner=pin['owner'], owner_name=pin['owner_name'], terminal=pin['name'],
+                       reason_code='layout_net_unbound', missing_field=pin['missing_field'],
+                       recovery_hint=UNBOUND_RECOVERY)
+        unresolved.append(row)
     known = {row['id'] for row in unresolved}
     unresolved += [{'id': row['pin_id'], 'name': row['pin_name'], 'net': row['net'],
                     'reason': row['message'], 'reason_code': row['reason']}
                    for row in preparation if row['pin_id'] not in known]
+    unbound_by_component = defaultdict(set)
     for pin in graph['pins']:
         if pin['net'] is None:
+            for cid in graph['pin_components'].get(pin['id'], ()):
+                unbound_by_component[cid].add(pin['id'])
             continue
         nets[pin['net']].append(pin['id'])
     rows = []
     for name, ids in sorted(nets.items()):
         from .interface_contacts import component_count
         components = set().union(*(graph['pin_components'].get(pid, set()) for pid in ids))
+        # Physical contact exposes a coverage gap without assigning a net to the PIN.
+        unbound = set().union(*(unbound_by_component.get(cid, ()) for cid in components))
         optional=graph.get('optional_pin_ids',set())
         missing = [pid for pid in ids if not graph['pin_components'].get(pid) and pid not in optional]
         partial = sorted((set(ids) & graph['partial_pin_ids'])-optional)
@@ -76,6 +86,7 @@ def connectivity(graph):
                 'child_interface_links':links,
                 'optional_pin_ids':sorted(set(ids)&optional),
                 'unattached': missing,
+                'unbound_contact_pin_ids': sorted(unbound),
                 'components_detail': [
                     {
                         'id': cid,
@@ -84,7 +95,7 @@ def connectivity(graph):
                     for cid in sorted(components)
                 ],
                 'partial': partial,
-                'connected': count == 1 and not missing and not partial
+                'connected': count == 1 and not missing and not partial and not unbound
                 and not any(row['net'] == name for row in unresolved),
             }
         )
