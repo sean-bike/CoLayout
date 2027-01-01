@@ -90,7 +90,7 @@ def decode(raw):
     if raw[0] not in ('colayout-lite-native-1','colayout-lite-native-2','colayout-lite-native-3','colayout-lite-native-4','colayout-lite-native-5','colayout-lite-native-6'):raise ValueError('Unsupported native protocol')
     snap,meta,deps,tech,graph=raw[1:6];check_native_masters(graph);profile=decode_technology(tech)
     session,handle,root,libpath,lib,cell,counter,dirty,ts,dbu,grid,rows,terms,nets,opaque=snap
-    metas={p[0]:p for p in meta};objects={};id_to_uid={}
+    metas={p[0]:p for p in meta or []};objects={};id_to_uid={}
     for row in rows or []:
         ident,kind,bounds,lpp,net,props,geometry=row;m=metas[ident];g=dict(geometry or [])
         uid=m[1] or 'session:'+ident;id_to_uid[ident]=uid
@@ -156,7 +156,7 @@ def decode(raw):
         dependency_scheme='native_versions' if compact else 'geometry',protected_dependencies=(graph[4] or []) if compact else None,
         pins=pins,terminals=terminals,opaque_counts=dict(zip(['mosaics','figGroups','routes','blockages','groups'],map(int,opaque))),
         display={'root':graph[0],'nodes':node_map,'styles':graph[2],'unsupported':graph[3] or []},technology_fingerprint=profile.native_fingerprint,
-        text_owners={id_to_uid[m[0]]:m[8] for m in meta if len(m)>8 and m[8] and id_to_uid[m[0]] in objects and m[8] in objects})
+        text_owners={id_to_uid[m[0]]:m[8] for m in meta or [] if len(m)>8 and m[8] and id_to_uid[m[0]] in objects and m[8] in objects})
     from .routing import decode_routes,validate_membership
     if len(raw)>6:snapshot=snapshot.model_copy(update={'routes':decode_routes(raw[6])})
     if len(raw)>7:

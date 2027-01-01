@@ -16,7 +16,7 @@ class GuardPanel(QWidget):
         super().__init__(window);self.setMinimumWidth(260);self.window=window;self._key=None;self.bounds=None;self.preview_points=[];self._running=False
         layout=QVBoxLayout(self);self.scope=QLabel();layout.addWidget(self.scope)
         form=QFormLayout();layout.addLayout(form);self.templates=QComboBox();form.addRow('保护环类型',self.templates)
-        self.mode=QComboBox();self.mode.addItems(['矩形闭环','开放 90° 路径']);form.addRow('形状',self.mode)
+        self.mode=QComboBox();self.mode.addItems(['矩形闭环','90° 路径 / 闭合多边形']);form.addRow('形状',self.mode)
         self.net=QLineEdit();self.net.setPlaceholderText('必填，例如 VSS / VDD');form.addRow('网络 / PIN 名',self.net)
         self.box_fields=QWidget();box=QFormLayout(self.box_fields);box.setContentsMargins(0,0,0,0);self.coords=[]
         for label in ('X · µm','Y · µm','宽 · µm','高 · µm'):

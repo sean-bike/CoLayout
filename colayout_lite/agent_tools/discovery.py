@@ -206,7 +206,7 @@ def helper_contracts():
     for name in ('arrange','align'):
         result[name]['kinds']=['inst']
         result[name]['unsupported']='Local child regions use transform; these helpers do not accept child-region IDs.'
-    result['create_guard']['geometry']='Exactly one of bounds_um (rectangular main path), uids (enclose direct objects), or points_um (open horizontal/vertical main path). All UI native templates and validated recipes are discoverable in inspect_region(kind=rules).guard_templates.'
+    result['create_guard']['geometry']='Exactly one of bounds_um (rectangular main path), uids (enclose direct objects), or points_um (open 90-degree polyline OR simple closed 90-degree orthogonal polygon such as L/U-shape when first==last; seam auto-rotated to midpoint of longest straight edge). All UI native templates and validated recipes are discoverable in inspect_region(kind=rules).guard_templates.'
     result['create_guard']['execution']='Submit alone; native private-preview job with status/cancel. Actual generated outer material must fit the claimed region and existing routing policy. No source-cell write or weakened source/dependency checks.'
     result['create_multilayer_path']['layers_semantics']='每段一个层名：len(layers)=len(points)-1。省略才使用已配置的水平/竖直首选层。'
     result['create_multilayer_path']['via_policy']='使用原生标准金属孔的固定尺寸并检查已配置的本地规则；缺少某个规则项不等于过孔不存在，已知尺寸/包围错误仍拒绝。原子生成仍核对完整连通、网络冲突、区域范围和本地 DRC。'

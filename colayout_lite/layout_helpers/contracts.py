@@ -104,7 +104,7 @@ class Guard(Parameters):
     net_intent: str = Field(min_length=1)
     bounds_um: tuple[float, float, float, float] | None = None
     points_um: list[tuple[float, float]] | None = Field(default=None, min_length=2, max_length=512,
-        description='Open 90-degree main-path vertices in workspace absolute micrometres. Mutually exclusive with bounds_um and uids.')
+        description='90-degree main-path vertices in workspace absolute micrometres: open polyline when first != last, or simple closed orthogonal polygon (e.g. L/U-shape, seam auto-placed at longest-edge midpoint) when first == last. Mutually exclusive with bounds_um and uids.')
     uids: list[str] | None = Field(default=None, min_length=1, max_length=512)
     clearance: float | None = Field(default=None, ge=0)
 

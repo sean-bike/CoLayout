@@ -671,15 +671,21 @@ class Adapter:
             path = [(mid, y), (xx, y), (xx, yy), (x, yy), (x, y), (mid, y)]
         else:
             from .model import Shape
+            from .mpp_recipe import normalize_closed_orthogonal_ring
 
-            path = [tuple(pt) for pt in points]
-            Shape(kind="path", lpp=("validation", "drawing"), points=path, width=2)
-            if path[0] == path[-1]:
-                raise LiteError("OPEN_MPP_REQUIRED")
-            if any(a[0] != b[0] and a[1] != b[1] for a, b in zip(path, path[1:])):
-                raise LiteError(
-                    "MPP_ORTHOGONAL_REQUIRED", "新建MPP目前支持水平、竖直及90°转角。"
-                )
+            raw_path = [tuple(pt) for pt in points]
+            if len(raw_path) >= 2 and raw_path[0] == raw_path[-1]:
+                min_len = int(template.get("min_length_dbu", grid)) if template.get("schema_version") == "colayout-mpp-recipe-2" else grid
+                min_seam = int(template.get("min_side_dbu", min_len)) if template.get("schema_version") == "colayout-mpp-recipe-2" else grid
+                path = normalize_closed_orthogonal_ring(raw_path, grid, min_len, min_seam_dbu=min_seam)
+                Shape(kind="path", lpp=("validation", "drawing"), points=path, width=2)
+            else:
+                path = raw_path
+                Shape(kind="path", lpp=("validation", "drawing"), points=path, width=2)
+                if any(a[0] != b[0] and a[1] != b[1] for a, b in zip(path, path[1:])):
+                    raise LiteError(
+                        "MPP_ORTHOGONAL_REQUIRED", "新建MPP目前支持水平、竖直及90°转角。"
+                    )
         if any(type(v) is not int or v % grid for p in path for v in p):
             raise LiteError("OFF_GRID")
         w = editor.w

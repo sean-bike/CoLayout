@@ -17,22 +17,35 @@ def check_closed_seam(workspace,obj,recipe):
     from .materials import polygon_from_figure
     figures,_=figures_by_owner(workspace.baseline,objects={obj.uid:obj},owner_filter={obj.uid},
                               modes={obj.uid:'full'},include_styles=False)
-    start=obj.mpp.master.points[0];parts=[p for p in recipe.parts if p.kind=='rectangle']
+    pts=obj.mpp.master.points
+    start=pts[0];nxt=pts[1];prv=pts[-2]
+    horizontal=(start[1]==nxt[1])
+    parts=[p for p in recipe.parts if p.kind=='rectangle']
     required={p.lpp:min(q.space for q in parts if q.lpp==p.lpp) for p in parts}
     band=recipe.width+max((abs(p.separation)+p.width for p in parts),default=0)
+    seg_lo,seg_hi=(min(prv[0],nxt[0]),max(prv[0],nxt[0])) if horizontal else (min(prv[1],nxt[1]),max(prv[1],nxt[1]))
     rows={};checked=[]
     for figure in figures.get(obj.uid,[]):
         lpp=tuple(figure.get('lpp') or figure['style'].split('/'))
         if lpp not in required or figure['kind']!='rect':continue
         x,y,xx,yy=polygon_from_figure(figure).bounds
-        if abs((y+yy)/2-start[1])>band:continue
-        rows.setdefault((lpp,round(y,6),round(yy,6)),[]).append((x,xx))
-    for (lpp,y,yy),cuts in rows.items():
-        left=[b for b in cuts if sum(b)/2<start[0]];right=[b for b in cuts if sum(b)/2>=start[0]]
+        if horizontal:
+            if abs((y+yy)/2-start[1])>band:continue
+            mid=(x+xx)/2
+            if not (seg_lo-1e-5<=mid<=seg_hi+1e-5):continue
+            rows.setdefault((lpp,round(y,6),round(yy,6)),[]).append((x,xx))
+        else:
+            if abs((x+xx)/2-start[0])>band:continue
+            mid=(y+yy)/2
+            if not (seg_lo-1e-5<=mid<=seg_hi+1e-5):continue
+            rows.setdefault((lpp,round(x,6),round(xx,6)),[]).append((y,yy))
+    seam_pos=start[0] if horizontal else start[1]
+    for (lpp,_a,_b),cuts in rows.items():
+        left=[b for b in cuts if sum(b)/2<seam_pos];right=[b for b in cuts if sum(b)/2>=seam_pos]
         if not left or not right:continue
         gap=min(b[0] for b in right)-max(b[1] for b in left)
         if gap+1e-5<required[lpp]:raise LiteError('GUARD_CLOSED_SEAM_SPACING',str(lpp),gap_dbu=gap,minimum_dbu=required[lpp])
-        checked.append({'lpp':lpp,'gap_dbu':round(gap,6),'sample_space_dbu':required[lpp]})
+        checked.append({'lpp':lpp,'gap_dbu':round(gap,6),'sample_space_dbu':required[lpp],'orientation':'horizontal' if horizontal else 'vertical'})
     if not checked:raise LiteError('GUARD_CLOSED_SEAM_UNVERIFIED')
     return checked
 
