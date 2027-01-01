@@ -4,6 +4,19 @@ from PySide6.QtGui import QColor,QPen,QFont,QFontMetricsF
 from .pin_projection import facts
 
 
+_LABEL_FONTS={}
+
+
+def _label_fonts(plain):
+    cached=_LABEL_FONTS.get(plain)
+    if cached is not None:return cached
+    font=QFont('Microsoft YaHei UI');font.setPixelSize(12);font.setBold(not plain)
+    strong_font=QFont(font);strong_font.setBold(True)
+    entry=(font,strong_font,QFontMetricsF(font),QFontMetricsF(strong_font))
+    _LABEL_FONTS[plain]=entry
+    return entry
+
+
 def detail_level(pin,tr,paths,emphasized=False,geometry=None):
     """0: hidden, 1: material/marker, 2: marker and eligible label.
 
@@ -34,9 +47,9 @@ def render_pins(painter,tr,viewport,records,color_for,emphasized=lambda pin:Fals
     Presentation cannot change PIN identity, scope or the density thresholds.
     """
     plain=label_style=='plain'
-    font=QFont('Microsoft YaHei UI');font.setPixelSize(12);font.setBold(not plain)
-    strong_font=QFont(font);strong_font.setBold(True)
-    painter.setFont(font);metrics=QFontMetricsF(font);strong_metrics=QFontMetricsF(strong_font);occupied=[];labels=[];hits=[]
+    font,strong_font,metrics,strong_metrics=_label_fonts(plain)
+    painter.setFont(font);occupied=[];labels=[];hits=[]
+    axis_aligned=tr.m12()==0 and tr.m21()==0
     inverse,ok=tr.inverted();visible_world=inverse.mapRect(viewport) if ok else None
     # Cull before sorting/formatting. The exact same visible records retain
     # their original priority; off-screen PINs cannot consume label slots.
@@ -55,15 +68,20 @@ def render_pins(painter,tr,viewport,records,color_for,emphasized=lambda pin:Fals
         painter.setPen(pen)
         fill=QColor(color);fill.setAlpha(0 if outline_only else 28 if plain and not strong else 70);painter.setBrush(fill)
         layers=[l for l,g in pin.get('figures',[])];ignored=set(pin.get('noninteractive_layers',()))
+        is_rects=geometry.is_rect
         for i,(path,bounds,inside) in enumerate(zip(record['paths'],geometry.figures,geometry.center_inside)):
             rect=tr.mapRect(bounds)
             if rect.intersects(viewport):
                 if level==2 or pin.get('directional'):painter.drawPath(path)
                 center=rect.center()
                 if not viewport.contains(center) or not inside:
-                    screen_path=tr.map(path)
-                    clipped=screen_path.intersected(_rectangle(viewport))
-                    center=clipped.pointAtPercent(.25) if not clipped.isEmpty() else screen_path.pointAtPercent(.25)
+                    clipped_rect=rect.intersected(viewport) if axis_aligned and i<len(is_rects) and is_rects[i] else None
+                    if clipped_rect is not None and not clipped_rect.isEmpty():
+                        center=clipped_rect.center()
+                    else:
+                        screen_path=tr.map(path)
+                        clipped=screen_path.intersected(_rectangle(viewport))
+                        center=clipped.pointAtPercent(.25) if not clipped.isEmpty() else screen_path.pointAtPercent(.25)
                 visible.append((rect,center,layers[i] if i<len(layers) else None))
         if not visible:continue
         painter.resetTransform();pen.setWidthF(1.5);painter.setPen(pen)

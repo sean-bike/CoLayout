@@ -312,7 +312,16 @@ def _physical_materials(workspace, technology, intent, physical_override):
     return rules, warnings, all_physical, physical
 
 
-def _contact_graph(workspace, technology, rules, all_physical, physical, warnings):
+def _contact_graph(
+    workspace,
+    technology,
+    rules,
+    all_physical,
+    physical,
+    warnings,
+    *,
+    skip_redundant_same_layer_edges: bool = False,
+):
     """Join only geometrically proven same-layer contacts and verified vias."""
     metals = rules.metals
     uf = _UnionFind(len(physical))
@@ -346,21 +355,30 @@ def _contact_graph(workspace, technology, rules, all_physical, physical, warning
 
     for index, row in enumerate(physical):
         for other in hits(row['layer'], row['geometry']):
-            if other > index and _touches_conductively(
-                row['geometry'], physical[other]['geometry']
-            ):
-                edge(
-                    index,
-                    other,
-                    row['geometry'].intersection(physical[other]['geometry']),
-                    'same_layer_contact',
-                    layer=row['layer'],
-                    layers=[row['layer']],
-                )
+            if other > index:
+                if skip_redundant_same_layer_edges and uf.find(index) == uf.find(other):
+                    continue
+                intersection = row['geometry'].intersection(physical[other]['geometry'])
+                # A shared edge is conductive. A single corner is not a manufacturable
+                # connection, and must not make a net pass.
+                if intersection.area > 0 or intersection.length > 0:
+                    edge(
+                        index,
+                        other,
+                        intersection,
+                        'same_layer_contact',
+                        layer=row['layer'],
+                        layers=[row['layer']],
+                    )
     from .conduction_contacts import contact_links
 
     links, contact_warnings, via_links = contact_links(
-        all_physical, physical, rules, projected(workspace)
+        all_physical,
+        physical,
+        rules,
+        projected(workspace),
+        node_trees=trees,
+        node_indexes=indices,
     )
     warnings.extend(contact_warnings)
     for a, b, g, details in links:
@@ -449,7 +467,14 @@ def _endpoint_attachments(endpoints, physical, hits, uf, unresolved):
 
 
 def physical_graph(
-    workspace, technology, intent: dict, local_pins: dict, *, physical_override=None
+    workspace,
+    technology,
+    intent: dict,
+    local_pins: dict,
+    *,
+    physical_override=None,
+    include_component_geometry: bool = True,
+    skip_redundant_same_layer_edges: bool = False,
 ) -> dict:
     """Build the shared physical graph for inspection, checking and routing.
 
@@ -462,7 +487,13 @@ def physical_graph(
         workspace, technology, intent, physical_override
     )
     uf, edges, hits, via_links = _contact_graph(
-        workspace, technology, rules, all_physical, physical, warnings
+        workspace,
+        technology,
+        rules,
+        all_physical,
+        physical,
+        warnings,
+        skip_redundant_same_layer_edges=skip_redundant_same_layer_edges,
     )
     endpoint_roots, endpoint_nodes, endpoint_contacts, unattached, partial_attachments = (
         _endpoint_attachments(endpoints, physical, hits, uf, unresolved)
@@ -512,7 +543,14 @@ def physical_graph(
             )
     components = []
     for root, ids in sorted(by_root.items()):
-        geometry = unary_union([physical[i]['geometry'] for i in ids])
+        if include_component_geometry:
+            bbox = _bbox(unary_union([physical[i]['geometry'] for i in ids]))
+        else:
+            bounds = [physical[i]['geometry'].bounds for i in ids]
+            bbox = [
+                [_number(min(b[0] for b in bounds)), _number(min(b[1] for b in bounds))],
+                [_number(max(b[2] for b in bounds)), _number(max(b[3] for b in bounds))],
+            ]
         owners = sorted({physical[i]['owner'] for i in ids})
         names = sorted(root_endpoints[root])
         components.append(
@@ -521,7 +559,7 @@ def physical_graph(
                 owners=owners,
                 owner_uids=owners,
                 layers=sorted({physical[i]['layer'] for i in ids}),
-                bbox=_bbox(geometry),
+                bbox=bbox,
                 endpoints=names,
                 endpoint_names=names,
                 nets=sorted(root_nets[root]),

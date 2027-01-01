@@ -4,14 +4,18 @@ from shapely import STRtree
 from shapely.ops import unary_union
 
 
-def contact_links(rows,nodes,rules,objects,*,contacts=None,evidence_cuts=None):
+def contact_links(rows,nodes,rules,objects,*,contacts=None,evidence_cuts=None,node_trees=None,node_indexes=None):
     """Return node-index edges; no net names participate in physical proofs."""
     by_layer=defaultdict(list)
     for row in rows:by_layer[row.layer].append(row.geometry)
     trees={layer:STRtree(gs) for layer,gs in by_layer.items()};unions={}
-    indexes=defaultdict(list)
-    for i,n in enumerate(nodes):indexes[n['layer']].append(i)
-    node_trees={l:STRtree([nodes[i]['geometry'] for i in ids]) for l,ids in indexes.items()}
+    if node_indexes is None:
+        indexes=defaultdict(list)
+        for i,n in enumerate(nodes):indexes[n['layer']].append(i)
+    else:
+        indexes=node_indexes
+    if node_trees is None:
+        node_trees={l:STRtree([nodes[i]['geometry'] for i in ids]) for l,ids in indexes.items()}
     cut_hits={}
     def hits(layer,g):
         if layer in cut_hits:return cut_hits[layer]
@@ -21,8 +25,11 @@ def contact_links(rows,nodes,rules,objects,*,contacts=None,evidence_cuts=None):
     def covers(layer,g):
         ids=hits(layer,g)
         if not ids:return False
+        layer_geoms=by_layer[layer]
+        if any(layer_geoms[i].covers(g) for i in ids):return True
+        if len(ids)==1:return False
         key=(layer,ids)
-        if key not in unions:unions[key]=by_layer[layer][ids[0]] if len(ids)==1 else unary_union([by_layer[layer][i] for i in ids])
+        if key not in unions:unions[key]=unary_union([layer_geoms[i] for i in ids])
         return unions[key].covers(g)
     def node_hits(layer,g):
         if layer not in node_trees:return []

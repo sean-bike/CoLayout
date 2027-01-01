@@ -145,7 +145,7 @@ def scope_pins(w,p,scope,peek=False):
 
 
 
-def build_scope_graph(w,p,scope,peek=False):
+def build_scope_graph(w,p,scope,peek=False,*,pins_override=None):
     """Shared current-level graph: external conductors and native PIN access.
 
     Leaf poly/well/contact evidence extends PIN access; arbitrary internal
@@ -156,7 +156,14 @@ def build_scope_graph(w,p,scope,peek=False):
     objects=projected(w);view_scope_data=view_scope(w,scope,peek)
     uids={u for u in objects if view_scope_data.visible(u,w.baseline.text_owners)}
     # Parent overflight may be drawn as context, but is not this level's net.
-    pins,pin_warnings=scope_pins(w,p,scope,peek)
+    if pins_override is not None:
+        raw_pins,raw_warnings=pins_override
+        # Shallow-copy each pin dict so background threads never mutate
+        # main-thread cached pin records when assigning contact_figures.
+        pins=[dict(pin) for pin in raw_pins]
+        pin_warnings=list(raw_warnings)
+    else:
+        pins,pin_warnings=scope_pins(w,p,scope,peek)
     native_devices={uid for uid in uids if objects[uid].kind in ('inst','mosaic')}
     external=uids-native_devices
     view=w.model_copy(update={'baseline':w.baseline.model_copy(update={'objects':{u:o for u,o in w.baseline.objects.items() if u in external}}),
@@ -170,7 +177,9 @@ def build_scope_graph(w,p,scope,peek=False):
     for pin in pins:
         if not pin['local'] and not pin.get('existing_material'):
             for layer,g in pin['figures']:physical.append(Physical(pin['owner'] or pin['id'],layer,g,True,(),None,None))
-    graph=physical_graph(view,p,{'schema_version':'colayout-agent-intent-1','instance_map':{},'nets':{}},{},physical_override=(physical,warnings))
+    graph=physical_graph(view,p,{'schema_version':'colayout-agent-intent-1','instance_map':{},'nets':{}},{},
+        physical_override=(physical,warnings),include_component_geometry=False,
+        skip_redundant_same_layer_edges=True)
     graph['pins']=pins;graph['scope']=scope;graph['peek']=peek
     graph['blackbox_ids']={uid for uid in uids if w.layout_connectivity and uid in w.layout_connectivity.instances and w.layout_connectivity.instances[uid].black_box}
     graph['access_materials']=access
@@ -183,38 +192,60 @@ def build_scope_graph(w,p,scope,peek=False):
 
 
 def trace_at(graph,uid,x,y,*,layer=None,tolerance=0):
-    from shapely.ops import unary_union
     pt=Point(x,y)
-    candidates=[n for n in graph['nodes'] if n['owner_uid']==uid and n['geometry'].distance(pt)<=tolerance]
+    owner_nodes=graph.get('nodes_by_owner')
+    pool=owner_nodes.get(uid,()) if owner_nodes is not None else (n for n in graph['nodes'] if n['owner_uid']==uid)
+    candidates=[n for n in pool if n['geometry'].distance(pt)<=tolerance]
     if not candidates:return {'nodes':[],'vias':[],'nets':[],'pin_ids':[],'message':'此处没有可追踪的金属；黑盒内部需先进入对应层次。'}
     seed=min(candidates,key=lambda n:(n['layer']!=layer,n['geometry'].distance(pt),n['id']))
-    nodes=[n for n in graph['nodes'] if n['component_id']==seed['component_id']];ids={n['id'] for n in nodes}
-    via_edges=[e for e in graph['edges'] if e['kind']=='via' and set(e['node_ids'])<=ids]
-    vias=list({(e.get('via_owner_uid'),e['cut_layer'],e['geometry'].wkb):e for e in via_edges}.values())
-    layers=defaultdict(list)
-    for node in nodes:layers[node['layer']].append(node['geometry'])
-    material={k:unary_union(v) for k,v in layers.items()};nets=set();contacts=[];partial=[]
-    for pin in graph['pins']:
-        if pin.get('physical_required') is False:continue
-        hit=False;coverage=[]
-        for pl,g in pin.get('contact_figures',pin['figures']):
-            conductor=material.get(pl)
-            if conductor is None:coverage.append(False);continue
-            touch=conductor.intersection(g)
-            if touch.area>0 or touch.length>0:hit=True
-            coverage.append(conductor.covers(g))
-        from .interface_layers import covered
-        complete=covered(pin,coverage)
-        if hit:
-            contacts.append(pin['id'])
-            if pin['net'] is not None:nets.add(pin['net'])
-            if pin['local'] and not complete:partial.append(pin['id'])
+    cid=seed['component_id']
+    nodes_by_component=graph.get('nodes_by_component')
+    nodes=list(nodes_by_component.get(cid,())) if nodes_by_component is not None else [n for n in graph['nodes'] if n['component_id']==cid]
+    vias_by_component=graph.get('vias_by_component')
+    if vias_by_component is not None:
+        vias=list(vias_by_component.get(cid,()))
+    else:
+        ids={n['id'] for n in nodes}
+        via_edges=[e for e in graph['edges'] if e['kind']=='via' and set(e['node_ids'])<=ids]
+        vias=list({(e.get('via_owner_uid'),e['cut_layer'],e['geometry'].wkb):e for e in via_edges}.values())
+    component_pins=graph.get('component_pins')
+    partial_pin_ids=graph.get('partial_pin_ids')
+    if component_pins is not None and partial_pin_ids is not None:
+        hit_ids=component_pins.get(cid,())
+        if hit_ids:
+            pins_by_id=graph.get('pins_by_id')
+            if pins_by_id is None:pins_by_id={p['id']:p for p in graph['pins']}
+            contacts=sorted(hit_ids)
+            nets={pins_by_id[pid]['net'] for pid in contacts if pins_by_id[pid]['net'] is not None}
+            partial=[pid for pid in contacts if pid in partial_pin_ids]
+        else:
+            contacts=[];nets=set();partial=[]
+    else:
+        from shapely.ops import unary_union
+        layers=defaultdict(list)
+        for node in nodes:layers[node['layer']].append(node['geometry'])
+        material={k:unary_union(v) for k,v in layers.items()};nets=set();contacts=[];partial=[]
+        for pin in graph['pins']:
+            if pin.get('physical_required') is False:continue
+            hit=False;coverage=[]
+            for pl,g in pin.get('contact_figures',pin['figures']):
+                conductor=material.get(pl)
+                if conductor is None:coverage.append(False);continue
+                touch=conductor.intersection(g)
+                if touch.area>0 or touch.length>0:hit=True
+                coverage.append(conductor.covers(g))
+            from .interface_layers import covered
+            complete=covered(pin,coverage)
+            if hit:
+                contacts.append(pin['id'])
+                if pin['net'] is not None:nets.add(pin['net'])
+                if pin['local'] and not complete:partial.append(pin['id'])
     if len(nets)>1:message='短接候选：'+' / '.join(sorted(nets))
     elif nets:message='NET：'+next(iter(nets))
     else:message='未接到当前层次的已知 PIN，NET 未知'
     if partial:message+=' · 本地 PIN 尚未完整覆盖'
     if graph['warnings']:message+=' · 存在未覆盖/缺失的几何数据'
-    return {'component_id':seed['component_id'],'nodes':nodes,'vias':vias,'nets':sorted(nets),
+    return {'component_id':cid,'nodes':nodes,'vias':vias,'nets':sorted(nets),
         'pin_ids':contacts,'partial_pins':partial,'message':message}
 
 
