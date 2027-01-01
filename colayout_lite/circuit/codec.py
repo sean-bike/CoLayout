@@ -1,6 +1,6 @@
 """Native result decoding and transport checks; no circuit matching."""
 from ..model import LiteError
-from .models import (CircuitContext, LayoutConnectivity, LayoutInstance, NativeBinding,
+from .models import (CircuitContext, LayoutConnectivity, LayoutInstance, LayoutNet, NativeBinding,
                      NativeCheck, NativePathSegment, NativeParameter, ReferenceInstance, ReferenceScope, Terminal, ViewRef)
 
 
@@ -63,12 +63,50 @@ def view_ref(row):
     return ViewRef(**dict(zip(['library','cell','view','session','counter'], row)))
 
 
+def layout_nets(rows):
+    result = {}
+    for row in rows or []:
+        if len(row) != 9:
+            raise ValueError('Invalid native layout net row')
+        name, aliases, sig_names, signals, parent, subnets, inst_terms, all_inst_terms, member_signal = row
+        if not isinstance(name, str) or not name:
+            raise ValueError('Invalid native layout net name')
+        if name in result:
+            raise ValueError('Duplicate native layout net')
+
+        def _strs(vals):
+            return tuple(v for v in (vals or []) if isinstance(v, str) and v)
+
+        def _pairs(vals):
+            out = []
+            for pair in vals or []:
+                if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                    raise ValueError('Invalid native net terminal reference')
+                out.append((pair[0], pair[1]))
+            return tuple(out)
+
+        result[name] = LayoutNet(
+            name=name,
+            aliases=_strs(aliases),
+            sig_names=_strs(sig_names),
+            signals=_strs(signals),
+            parent=parent if isinstance(parent, str) and parent else None,
+            subnets=_strs(subnets),
+            inst_terms=_pairs(inst_terms),
+            all_inst_terms=_pairs(all_inst_terms),
+            member_signal=member_signal if isinstance(member_signal, str) and member_signal else None,
+        )
+    return result
+
+
 def decode_context(raw, snapshot):
     """No name/master matching, parameter rules or inferred pins."""
     try:
-        hierarchical = raw[0] == 'colayout-context-native-5'
+        has_layout_nets = raw[0] == 'colayout-context-native-6'
+        hierarchical = has_layout_nets or raw[0] == 'colayout-context-native-5'
         current = hierarchical or raw[0] in ('colayout-context-native-3', 'colayout-context-native-4')
-        if (not current and raw[0] != 'colayout-context-native-2') or len(raw) != (9 if hierarchical else 8 if current else 7):
+        expected_len = 10 if has_layout_nets else 9 if hierarchical else 8 if current else 7
+        if (not current and raw[0] != 'colayout-context-native-2') or len(raw) != expected_len:
             raise ValueError('Unsupported native context version')
         source, schematic_rows, source_ports, layout_rows, layout_ports, check = raw[1:7]
         pair_id = raw[7] if current else None
@@ -103,7 +141,8 @@ def decode_context(raw, snapshot):
                                  pair_id=pair_id,source=source, instances=logical, ports=terminals(source_ports),
                                  bindings=tuple(bindings), native_check=report,hierarchy=hierarchy)
         layout = LayoutConnectivity(pair_id=pair_id,source=ViewRef(library=snapshot.library,cell=snapshot.cell,view='layout',
-            session=snapshot.session,counter=snapshot.counter),instances=physical,ports=terminals(layout_ports))
+            session=snapshot.session,counter=snapshot.counter),instances=physical,ports=terminals(layout_ports),
+            nets=layout_nets(raw[9]) if has_layout_nets else {})
         return circuit, layout
     except LiteError:
         raise

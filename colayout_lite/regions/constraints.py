@@ -22,16 +22,19 @@ def _shape_rows(obj,profile):
 
 def _native_access(w,uid,layer,net,objects=None,*,pin_rows=None):
     """Exact rectangles/polygons of cached native pins, never an inferred pin."""
+    from ..circuit.net_names import canonical_parent_net_map
     from ..pin_geometry import cached_pin_geometry
     from ..editor import projected
     current=projected(w) if objects is None else objects;result=[]
     instance=w.layout_connectivity.instances[uid]
+    canon_map=canonical_parent_net_map(w.layout_connectivity)
     for pin in w.baseline.pins if pin_rows is None else pin_rows:
         if pin.get('instance_uid')!=uid or tuple(pin.get('lpp',()))[:1]!=(layer,):continue
         terminal=pin.get('terminal');nets=set()
         for term in instance.terminals.values():
             if terminal==term.name:nets.update((term.members or {term.name:term.net}).values())
             elif terminal in term.members:nets.add(term.members[terminal])
+        nets.update(canon_map.get(n,n) for n in list(nets) if n is not None)
         if net is None or net not in nets:continue
         try:result.append(cached_pin_geometry(w.baseline,pin,w.baseline.objects[uid].placement,current[uid].placement))
         except (ValueError,KeyError,TypeError):continue  # No exemption without exact geometry.
@@ -168,6 +171,30 @@ def check_workspace(w,profile):
             'scope':'本地禁布区和黑盒整层策略；不是工艺 DRC 或电气连通检查'}
 
 
+def _missing_boundary_nets(report,region,layout_connectivity):
+    """Find required boundary nets not satisfied by existing fixed region PINs.
+
+    Keep legacy saved regions with per-subnet StrongGroup PINs loadable without
+    silently rewriting them: target is satisfied only when every StrongGroup
+    member net in the region is present and canonically maps to target.
+    """
+    present={p.net for p in region.pins.values()}
+    missing={r['net'] for r in report['nets']}-present
+    if not missing:return missing
+    from ..circuit.net_names import canonical_parent_net_map
+    canon_map=canonical_parent_net_map(layout_connectivity)
+    if not canon_map:return missing
+    by_net={r['net']:r for r in report['nets']}
+    still_missing=set()
+    for target in missing:
+        row=by_net.get(target,{})
+        subnet_members={s['member_net'] for s in row.get('subnets') or () if s.get('member_net')}
+        if subnet_members and subnet_members<=present and all(canon_map.get(m)==target for m in subnet_members):
+            continue
+        still_missing.add(target)
+    return still_missing
+
+
 def validate_workspace(w,profile):
     """Loaded/refreshed native geometry must still fit its local ownership."""
     from ..editor import projected
@@ -185,7 +212,7 @@ def validate_workspace(w,profile):
         for pin in region.pins.values():
             if not interface_layers(pin,profile) or set(interface_layers(pin,profile))-set(metals(profile)):raise LiteError('REGION_PIN_LAYER_UNAVAILABLE',pin.id)
         report=boundary(w,region.id)
-        missing={r['net'] for r in report['nets']}-{p.net for p in region.pins.values()}
+        missing=_missing_boundary_nets(report,region,w.layout_connectivity)
         if report['unresolved'] or missing:raise LiteError('REGION_INTERFACE_STALE','已固定接口需要重新核对；不会静默改变 PIN。',region=region.id,missing=sorted(missing),issues=report['unresolved'])
 
 

@@ -106,7 +106,13 @@ class RegionActions:
                     keepouts=self.editor.w.local_data.keepouts.values(),total=len(rows))
                 existing=[pin]
             for pin in existing:
-                pin=pin.model_copy(update={'evidence':tuple(row['evidence'])});result[pin.id]=pin
+                ev=list(row['evidence'])
+                if row.get('subnets'):
+                    summary='；'.join(
+                        f"{g['subnet'] or g['member_net']}({g['member_net']}):{'/'.join(g['endpoints'])}"
+                        for g in row['subnets'])
+                    ev.append('OA 子网络分组：'+summary)
+                pin=pin.model_copy(update={'evidence':tuple(dict.fromkeys(ev))});result[pin.id]=pin
         for pin in region.pins.values():
             if '人工补充' in pin.evidence:result.setdefault(pin.id,pin)
         return result
@@ -201,7 +207,10 @@ class RegionActions:
     def associate_reference(self,reference_net,layout_net,*,region_id=None):
         w=self.editor.w
         refs={n for p in w.circuit.ports.values() for n in (p.members or {p.name:p.net}).values()} if w.circuit else set()
-        nets={n for i in w.layout_connectivity.instances.values() for t in i.terminals.values() for n in (t.members or {t.name:t.net}).values()} if w.layout_connectivity else set()
+        from ..circuit.net_names import canonical_parent_net_map
+        canon_map=canonical_parent_net_map(w.layout_connectivity) if w.layout_connectivity else {}
+        raw_nets={n for i in w.layout_connectivity.instances.values() for t in i.terminals.values() for n in (t.members or {t.name:t.net}).values()} if w.layout_connectivity else set()
+        nets=raw_nets|{canon_map.get(n,n) for n in raw_nets if n is not None}
         if reference_net not in refs or layout_net not in nets:raise LiteError('INVALID_REFERENCE_NET_ASSOCIATION')
         mapping={**w.local_data.reference_net_map,reference_net:layout_net};changes={'reference_net_map':mapping}
         if region_id:

@@ -32,11 +32,14 @@ def legacy_obligations(w,selected):
 
 def _facts(context, layout):
     """Immutable circuit/Layout binding facts; no placement or local policy."""
+    from ..circuit.net_names import canonical_parent_net_map
+    canon_map=canonical_parent_net_map(layout)
     owners=defaultdict(set);entries=defaultdict(list);native=defaultdict(set);identities={}
     for binding in context.bindings:
         inst=layout.instances.get(binding.layout_uid)
         if inst is None:continue
-        actual={member:net for t in inst.terminals.values() for member,net in (t.members or {t.name:t.net}).items()}
+        actual={member:canon_map.get(net,net) if net is not None else None
+            for t in inst.terminals.values() for member,net in (t.members or {t.name:t.net}).items()}
         for path in binding.schematic_paths:
             ref=instance_for(context,path)
             if ref is None:continue  # Legacy hierarchical snapshots remain explicitly incomplete elsewhere.
@@ -46,7 +49,8 @@ def _facts(context, layout):
                     prefix,net=reference_net(context,path[:-1],net);key=net_key(prefix,net)
                     identities[key]=(prefix,net);owners[key].add(inst.uid)
                     entries[key].append({'uid':inst.uid,'endpoint':path_label(path)+'.'+member,
-                        'missing':member not in actual,'reference_path':[p.model_dump(mode='json') for p in path],
+                        'missing':member not in actual,'native_net':actual.get(member),
+                        'reference_path':[p.model_dump(mode='json') for p in path],
                         'terminal':term.name,'member':member,'reference_net':net})
                     if actual.get(member) is not None:native[key].add(actual[member])
     external={net_key((),n) for p in context.ports.values() for n in (p.members or {p.name:p.net}).values() if n is not None}
@@ -63,13 +67,15 @@ def obligations(w, selected):
     for key,uids in owners.items():
         if not uids&selected or not (uids-selected or key in external):continue
         prefix,net=identities[key];inside=[e for e in entries[key] if e['uid'] in selected]
-        missing=[{k:deepcopy(v) for k,v in e.items() if k!='missing'} for e in inside if e['missing']]
+        missing=[{k:deepcopy(v) for k,v in e.items() if k not in ('missing','native_net')} for e in inside if e['missing']]
+        inside_native=sorted({e['native_net'] for e in inside if e['native_net'] is not None})
         # Root reference names are intentional interface labels, not evidence of
         # native terminals. Internal occurrence nets need an unambiguous actual
         # target; never flatten same-named nets from different subcircuits.
         target=(w.local_data.reference_net_map.get(net,net) if not prefix else
                 next(iter(native[key])) if len(native[key])==1 else None)
         result.append({'reference_net':net,'scope':path_label(prefix),'target':target,
+            'native_nets':inside_native,
             'missing_terminals':missing,'has_native_member':any(not e['missing'] for e in inside),
             'evidence':('原理图接口要求：'+(path_label(prefix)+'/' if prefix else '')+net+
                         ('（人工关联）' if not prefix and net in w.local_data.reference_net_map else ''))})

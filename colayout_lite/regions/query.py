@@ -72,27 +72,36 @@ def boundary(w,region_id,*,include_reference=True):
     """
     selected=members(w,region_id);layout=w.layout_connectivity
     if layout is None:return {'nets':[],'unresolved':[{'reason':'缺少 Layout 原生端口/网络，请先显式导入'}]}
+    from ..circuit.net_names import canonical_parent_net_map, signal_names, subnet_metadata_map
+    signals=signal_names(layout)
+    canon_map=canonical_parent_net_map(layout)
+    sub_meta=subnet_metadata_map(layout)
     owners=defaultdict(set);endpoints=defaultdict(list);unresolved=[];outside_ports=set()
+    subnet_endpoints=defaultdict(lambda: defaultdict(list))
     for uid,inst in layout.instances.items():
         for terminal in inst.terminals.values():
             for name,net in (terminal.members or {terminal.name:terminal.net}).items():
                 if net is None:
                     if uid in selected:unresolved.append({'reason':'器件端口未分配网络','endpoint':inst.name+'.'+name})
                     continue
-                owners[net].add(uid);endpoints[net].append((uid,inst.name+'.'+name))
+                canonical=canon_map.get(net,net)
+                owners[canonical].add(uid);endpoints[canonical].append((uid,inst.name+'.'+name))
+                if canonical!=net and uid in selected:
+                    subnet_endpoints[canonical][net].append(inst.name+'.'+name)
     for port in layout.ports.values():
-        outside_ports.update(n for n in (port.members or {port.name:port.net}).values() if n is not None)
+        outside_ports.update(canon_map.get(n,n) for n in (port.members or {port.name:port.net}).values() if n is not None)
     for uid,obj in projected(w).items():
         if obj.kind in ('inst','mosaic'):continue
         net=object_net(obj)
-        if net:owners[net].add(uid)
+        if net:owners[canon_map.get(net,net)].add(uid)
         if obj.mpp:
             from ..guard_ports import names
             declared=names(obj)
             pending=next((o.guard.get('net_intent') for o in w.operations if o.uid==uid and o.action=='guard'),None)
             if pending:declared={pending}
             for name in declared:
-                owners[name].add(uid);endpoints[name].append((uid,'保护环.'+name))
+                canonical=canon_map.get(name,name)
+                owners[canonical].add(uid);endpoints[canonical].append((uid,'保护环.'+name))
     if w.local_data.regions[region_id].interface_policy=='reference_v2':
         # A child's declared interface is the parent's endpoint contract. Its
         # missing internal access belongs to the child, not the parent task.
@@ -125,22 +134,47 @@ def boundary(w,region_id,*,include_reference=True):
             planner=obligations if w.local_data.regions[region_id].interface_policy=='reference_v2' else legacy_obligations
             for requirement in planner(w,selected):
                 target=requirement['target'];missing=requirement['missing_terminals']
-                if target in inside:
+                native_nets=requirement.get('native_nets') or ()
+                if target in inside and (not native_nets or all(n==target for n in native_nets)):
                     evidence[target].append(requirement['evidence'])
+                    if missing and not any(uid in selected for uid,_ in endpoints[target]):
+                        deferred.setdefault(target,[]).extend(missing)
+                elif (not requirement.get('scope') and target is not None and native_nets
+                      and set(native_nets)<=inside
+                      and all(signals.get(n)==target for n in native_nets)):
+                    # Legacy fallback when OA parent/subnets tree was not exported
+                    # (only member_signals). Preserve each distinct subnet identity.
+                    for sub_net in native_nets:
+                        evidence[sub_net].append(
+                            requirement['evidence']+(f'（OA 子网络，逻辑信号 {target}）' if target!=requirement['reference_net'] else '（OA 子网络）'))
                 elif target is not None and missing and not requirement['has_native_member']:
                     # Explicit construction intent only. Do not add Layout
                     # instTerms, geometry, or physical component unions.
                     evidence.setdefault(target,[]).append(requirement['evidence']+'（待补实体接口）')
+                    if missing and not any(uid in selected for uid,_ in endpoints[target]):
+                        deferred.setdefault(target,[]).extend(missing)
                 else:
                     unresolved.append({'reason':'原理图外部网络无法明确关联到 Layout 网络',
                         'reference_net':requirement['reference_net'],'scope':requirement['scope'],
                         'layout_candidates':sorted(inside)})
-                    continue
-                if missing and not any(uid in selected for uid,_ in endpoints[target]):
-                    deferred.setdefault(target,[]).extend(missing)
     elif include_reference:unresolved.append({'reason':'缺少原理图参考，无法核对只有顶层接口的网络'})
-    return {'nets':[{'net':net,'evidence':list(dict.fromkeys(evidence[net])),
-        'deferred':net in deferred,'missing_terminals':deferred.get(net,[]),
-        'inside_endpoints':[label for uid,label in endpoints[net] if uid in selected]}
-        for net in sorted(evidence) if evidence[net]],'unresolved':unresolved,
+    net_rows=[]
+    for net in sorted(evidence):
+        if not evidence[net]:continue
+        row={'net':net,'signal':signals.get(net),'evidence':list(dict.fromkeys(evidence[net])),
+            'deferred':net in deferred,'missing_terminals':deferred.get(net,[]),
+            'inside_endpoints':[label for uid,label in endpoints[net] if uid in selected]}
+        if net in subnet_endpoints:
+            groups=[]
+            for mnet,eps in sorted(subnet_endpoints[net].items()):
+                meta=sub_meta.get(mnet,{})
+                groups.append({
+                    'member_net':mnet,
+                    'subnet':meta.get('subnet'),
+                    'subnet_parent':meta.get('subnet_parent'),
+                    'endpoints':eps,
+                })
+            row['subnets']=groups
+        net_rows.append(row)
+    return {'nets':net_rows,'unresolved':unresolved,
         'deferred':[{'net':net,'missing_terminals':rows,'reason':'原理图已声明；区内尚无原生 PIN 或保护环接口'} for net,rows in sorted(deferred.items())]}

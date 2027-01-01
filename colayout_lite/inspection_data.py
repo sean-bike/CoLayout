@@ -10,7 +10,7 @@ from .model import MAX_DBU
 from .regions.query import object_bounds
 
 
-def terminal_net(w,uid,name):
+def _terminal_member_net(w,uid,name):
     inst=w.layout_connectivity.instances.get(uid) if w.layout_connectivity else None
     if inst:
         for term in inst.terminals.values():
@@ -19,8 +19,17 @@ def terminal_net(w,uid,name):
     return None
 
 
+def terminal_net(w,uid,name):
+    from .circuit.net_names import canonical_parent_net
+    raw=_terminal_member_net(w,uid,name)
+    return canonical_parent_net(w.layout_connectivity,raw) if raw is not None else None
+
+
 def pins_for_view(w,p,uids,region_ids,*,include_top=True):
     """Preserve all exact pin figures; one label per terminal, not per finger polygon."""
+    from .circuit.net_names import canonical_parent_net_map, signal_names, subnet_metadata_map
+    canon_map=canonical_parent_net_map(w.layout_connectivity)
+    sub_meta=subnet_metadata_map(w.layout_connectivity)
     objects=projected(w);records={};warnings=[]
     for row in w.baseline.pins:
         uid=row.get('instance_uid');name=row.get('terminal')
@@ -30,8 +39,14 @@ def pins_for_view(w,p,uids,region_ids,*,include_top=True):
         except (KeyError,ValueError,TypeError) as exc:
             warnings.append({'kind':'pin_geometry_missing','owner':uid,'terminal':name,'error':str(exc)});continue
         inst=objects[uid].attributes.get('name',uid[:8])
+        raw_net=_terminal_member_net(w,uid,name)
+        canonical_net=canon_map.get(raw_net,raw_net) if raw_net is not None else None
+        extra={}
+        if canonical_net!=raw_net and raw_net in sub_meta:
+            meta=sub_meta[raw_net]
+            extra={'member_net':raw_net,'subnet':meta['subnet'],'subnet_parent':meta['subnet_parent']}
         record=records.setdefault(key,{'id':key,'owner':uid,'name':name,'label':inst+'.'+name,
-            'net':terminal_net(w,uid,name),'local':False,'owner_bbox':object_bounds(w,objects[uid],p),'figures':[]})
+            'net':canonical_net,'local':False,'owner_bbox':object_bounds(w,objects[uid],p),'figures':[],**extra})
         record['figures'].append((row['lpp'][0],g))
     if w.layout_connectivity:
         for uid in uids:
@@ -52,8 +67,9 @@ def pins_for_view(w,p,uids,region_ids,*,include_top=True):
                     if obj and obj.shape:
                         fs=via_figures(obj.shape,p) if obj.kind=='stdVia' else [shape_figure(obj.shape)]
                         figures.extend((f['lpp'][0],polygon_from_figure(f)) for f in fs)
+            top_net=canon_map.get(row[2],row[2]) if row[2] is not None else None
             if figures:records['top:'+row[0]]={'id':'top:'+row[0],'owner':None,'name':row[0],
-                'label':'顶层.'+row[0],'net':row[2],'local':False,'figures':figures}
+                'label':'顶层.'+row[0],'net':top_net,'local':False,'figures':figures}
     for ident in region_ids:
         from .interface_layers import layers as interface_layers
         r=w.local_data.regions[ident]
@@ -65,7 +81,6 @@ def pins_for_view(w,p,uids,region_ids,*,include_top=True):
         for pin in w.local_data.pins.values():
             records[pin.id]={'id':pin.id,'owner':None,'name':pin.name,'label':'本地.'+pin.name,
                 'net':pin.net,'local':True,'figures':[(pin.lpp[0],box(*pin.bbox[0],*pin.bbox[1]))]}
-    from .circuit.net_names import signal_names
     signals=signal_names(w.layout_connectivity)
     from collections import Counter
     names=Counter(pin['label'] for pin in records.values())

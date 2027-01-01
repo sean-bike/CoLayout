@@ -3,7 +3,7 @@ from collections import defaultdict
 from .inspection import direct_ids
 from ..editor import projected
 from ..region_analysis import scope_graph
-from ..circuit.net_names import signal_names
+from ..circuit.net_names import canonical_parent_net_map, signal_names, subnet_metadata_map
 from ..circuit.hierarchy import instance_for, path_label
 
 
@@ -83,7 +83,7 @@ def query(w,p,rid,name,terminal=None,name_source='layout'):
         result['coverage_warnings']=[{'kind':'layout_connectivity_missing'}]
         return result
     if not ids:return result
-    graph=scope_graph(w,p,rid);signals=signal_names(layout);pins=defaultdict(list)
+    graph=scope_graph(w,p,rid);signals=signal_names(layout);canon_map=canonical_parent_net_map(layout);sub_meta=subnet_metadata_map(layout);pins=defaultdict(list)
     for pin in graph['pins']:
         if pin['owner'] in ids:pins[pin['owner']].append(pin)
     from ..connection_diagnostics import pin_issues
@@ -103,16 +103,20 @@ def query(w,p,rid,name,terminal=None,name_source='layout'):
                 matching=[pin for pin in pins[uid] if pin['name']==member]
                 components=set().union(*(graph['pin_components'].get(pin['id'],set()) for pin in matching))
                 partial=any(pin['id'] in graph.get('partial_pin_ids',set()) for pin in matching)
-                other_nets={pin['net'] for pin in graph['pins'] if any(cid in graph['pin_components'].get(pin['id'],set()) for cid in components)}-{net,None}
+                canonical_net=canon_map.get(net,net) if net is not None else None
+                other_nets={pin['net'] for pin in graph['pins'] if any(cid in graph['pin_components'].get(pin['id'],set()) for cid in components)}-{canonical_net,None}
                 unsupported=any(issues.get(pin['id'],{}).get('reason')=='gate_requires_metal' for pin in matching)
                 state=('unsupported_access' if unsupported else 'geometry_unavailable' if not matching or not any(pin['figures'] for pin in matching) else
                     'unresolved_net' if net is None else 'shorted' if other_nets else 'partial' if partial else 'attached' if components else 'unattached')
                 signal=t.member_signals.get(member) or signals.get(net)
                 if signal and net is not None:net_sets[signal].add(net)
-                candidate['terminals'].append({'terminal':t.name,'member':member,'net':net,'signal':signal,
+                row={'terminal':t.name,'member':member,'net':net,'canonical_net':canonical_net,'signal':signal,
                     'pin_ids':[pin['id'] for pin in matching],'component_ids':sorted(components),'contact_state':state,
                     'evidence_source':'layout',
-                    'other_nets':sorted(other_nets),'query':{'kind':'net','target':{'kind':'pin','id':matching[0]['id']}} if len(matching)==1 else None})
+                    'other_nets':sorted(other_nets),'query':{'kind':'net','target':{'kind':'pin','id':matching[0]['id']}} if len(matching)==1 else None}
+                if net in sub_meta:
+                    row.update(subnet=sub_meta[net]['subnet'],subnet_parent=sub_meta[net]['subnet_parent'])
+                candidate['terminals'].append(row)
         missing,reference_warnings=reference_gaps(w.circuit,inst,bindings[uid],terminal,
             name if name_source=='schematic' else None)
         candidate['terminals'].extend(missing)

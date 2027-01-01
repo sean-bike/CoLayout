@@ -124,6 +124,59 @@ procedure(lcReportText(path)
     unless(port error("NATIVE_REPORT_MISSING"))
     unwindProtect(progn(while(gets(line port) text=strcat(text line)) text) close(port))))
 
+procedure(lcNetInstTerms(terms)
+  let((rows)
+    rows=nil
+    foreach(it terms
+      when(it && it~>inst && it~>name
+        rows=cons(list(it~>inst~>name it~>name) rows)))
+    reverse(rows)))
+
+procedure(lcNetNames(nets)
+  let((rows)
+    rows=nil
+    foreach(n nets
+      when(n && n~>name
+        rows=cons(n~>name rows)))
+    reverse(rows)))
+
+procedure(lcCollectLayoutNet(net seen rows)
+  let((directIT allIT memSig)
+    when(net && !seen[net]
+      seen[net]=t
+      directIT=lcNetInstTerms(net~>instTerms)
+      ; In IC618, allInstTerms on leaf subnets can walk sibling StrongGroups.
+      ; Leaf subnets use their exact direct instTerms; top-level and parent
+      ; nets preserve allInstTerms across descendant subnets.
+      allIT=if(null(net~>parent) || net~>subnets
+        then lcNetInstTerms(net~>allInstTerms)
+        else directIT)
+      memSig=when(net~>numBits==1 dbGetMemNetSigName(net 0))
+      rows=cons(list(
+        net~>name
+        net~>aliases
+        net~>sigNames
+        lcNetNames(net~>signals)
+        when(net~>parent net~>parent~>name)
+        lcNetNames(net~>subnets)
+        directIT
+        allIT
+        memSig) rows)
+      foreach(sub net~>subnets
+        rows=lcCollectLayoutNet(sub seen rows)))
+    rows))
+
+procedure(lcLayoutNets(layout)
+  let((seen rows)
+    seen=makeTable('lcNetSeen nil)
+    rows=nil
+    foreach(net layout~>nets
+      rows=lcCollectLayoutNet(net seen rows))
+    foreach(net layout~>signals
+      when(net && net~>objType=="net"
+        rows=lcCollectLayoutNet(net seen rows)))
+    reverse(rows)))
+
 procedure(lcCaptureNative(schematic layout lib cell token)
   let((schCounter layCounter snapshot sourceRows sourcePorts hierarchy layoutRows source reportPath reportOK report context)
     unless(layout~>libName==lib && layout~>cellName==cell error("NATIVE_CONTEXT_TARGET_MISMATCH"))
@@ -148,11 +201,11 @@ procedure(lcCaptureNative(schematic layout lib cell token)
       ?unboundInsts t ?connectivity nil ?nameDiff nil ?dummyDiff nil ?busTermDiff nil
       ?logFileName reportPath ?appendToLog nil)
     report=lcReportText(reportPath)
-    context=list("colayout-context-native-5" source sourceRows sourcePorts
+    context=list("colayout-context-native-6" source sourceRows sourcePorts
       layoutRows lcPorts(layout) list(reportOK report
         equal(schCounter schematic~>modifiedCounter) && equal(layCounter layout~>modifiedCounter)
         && equal(sourceRows lcReferenceRows(schematic)) && equal(sourcePorts lcPorts(schematic))
-        && lcHierarchyStable(hierarchy)) token lcHierarchyRows(hierarchy))
+        && lcHierarchyStable(hierarchy)) token lcHierarchyRows(hierarchy) lcLayoutNets(layout))
     list("colayout-paired-native-3" snapshot context)))
 
 procedure(lcWritePaired(lib cell schLib schCell schView token)

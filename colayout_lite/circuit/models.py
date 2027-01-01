@@ -103,6 +103,19 @@ class LayoutInstance(InstanceInterface):
     black_box: bool
 
 
+class LayoutNet(Record):
+    """Native OA net/subnet hierarchy; preserves must-connect constraints."""
+    name: str
+    aliases: tuple[str, ...] = ()
+    sig_names: tuple[str, ...] = ()
+    signals: tuple[str, ...] = ()
+    parent: str | None = None
+    subnets: tuple[str, ...] = ()
+    inst_terms: tuple[tuple[str, str], ...] = ()
+    all_inst_terms: tuple[tuple[str, str], ...] = ()
+    member_signal: str | None = None
+
+
 class LayoutConnectivity(Record):
     """Routing targets read from Layout's own instTerms and top terminals."""
     schema_version: Literal['colayout-layout-connectivity-1'] = 'colayout-layout-connectivity-1'
@@ -110,3 +123,4 @@ class LayoutConnectivity(Record):
     source: ViewRef
     instances: dict[str, LayoutInstance]
     ports: dict[str, Terminal]
+    nets: dict[str, LayoutNet] = Field(default_factory=dict)

@@ -71,6 +71,9 @@ def pin_row(pin, scale, detail):
             for layer, g in pin['figures']
         ],
     }
+    for key in ('member_net', 'subnet', 'subnet_parent', 'missing_field'):
+        if pin.get(key) is not None:
+            result[key] = pin[key]
     if detail == 'summary':
         figures = result.pop('figures')
         bounds = [row['bbox_um'] for row in figures]
