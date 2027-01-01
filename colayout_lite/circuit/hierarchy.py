@@ -26,16 +26,34 @@ def instance_for(context, path):
 
 
 def validate_capture(context):
-    expected={path_key(path[:i]) for b in context.bindings for path in b.schematic_paths for i in range(1,len(path))}
-    actual=[path_key(scope.path) for scope in context.hierarchy]
-    if set(actual)!=expected or len(actual)!=len(set(actual)):
-        raise ValueError('Incomplete or unexpected schematic hierarchy capture')
+    scopes = {}
     for scope in context.hierarchy:
-        if scope.source.session!=context.source.session or instance_for(context,scope.path) is None:
+        key = path_key(scope.path)
+        if key in scopes:
+            raise ValueError('Incomplete or unexpected schematic hierarchy capture')
+        scopes[key] = scope
+    expected = {path_key(path[:i]) for b in context.bindings for path in b.schematic_paths for i in range(1, len(path))}
+    if set(scopes) != expected:
+        raise ValueError('Incomplete or unexpected schematic hierarchy capture')
+
+    def _inst_at(path):
+        if not path:
+            return None
+        scope = context if len(path) == 1 else scopes.get(path_key(path[:-1]))
+        if scope is None:
+            return None
+        p = path[-1]
+        s = scope.source
+        if (p.library, p.cell, p.view) != (s.library, s.cell, s.view):
+            return None
+        return scope.instances.get(p.instance)
+
+    for scope in context.hierarchy:
+        if scope.source.session != context.source.session or _inst_at(scope.path) is None:
             raise ValueError('Invalid schematic occurrence source')
     for binding in context.bindings:
         for path in binding.schematic_paths:
-            if any(instance_for(context,path[:i]) is None for i in range(1,len(path)+1)):
+            if any(_inst_at(path[:i]) is None for i in range(1, len(path) + 1)):
                 raise ValueError('Bound schematic instance was not captured')
 
 

@@ -53,18 +53,39 @@ procedure(lbPathSegCustom(obj scale begin)
       unless(length(values)==6 error("MISSING_CUSTOM_PATHSEG_STYLE"))
       list(lbN(nth(offset values) scale) lbN(nth(offset+1 values) scale) lbN(nth(offset+2 values) scale)))))
 
+procedure(lbMasterInfo(master scale)
+  let((cached info)
+    when(master
+      when(boundp('lbMasterCache) && lbMasterCache
+        cached=lbMasterCache[master])
+      if(cached then cached
+      else
+        info=list(lbBounds(master~>bBox scale)
+          sprintf(nil "%L" master~>modifiedCounter)
+          foreach(mapcar p master~>parameters~>value
+            list(p~>name p~>valueType lbVal(p~>value))))
+        when(boundp('lbMasterCache) && lbMasterCache
+          lbMasterCache[master]=info)
+        info))))
+
 procedure(lbObject(obj scale)
-  let((g typ)
+  let((g typ mInfo masterParams)
     typ=obj~>objType
     g=cond(
       (typ=="inst"
+        mInfo=lbMasterInfo(obj~>master scale)
+        masterParams=caddr(mInfo)
+        when(obj~>master && boundp('ltParamDict) && ltParamDict
+          unless(ltParamDict[obj~>master]
+            ltParamDict[obj~>master]=t
+            ltParamRows=cons(list(lbId(obj~>master) masterParams) ltParamRows))
+          masterParams=nil)
         list(list("name" obj~>name) list("master" list(obj~>libName obj~>cellName obj~>viewName))
              list("xy" lbP(obj~>xy scale)) list("orientation" obj~>orient)
              list("magnification" sprintf(nil "%.17g" obj~>mag))
-             list("master_bbox" lbBounds(obj~>master~>bBox scale))
-             list("master_counter" sprintf(nil "%L" obj~>master~>modifiedCounter))
-             list("parameters" foreach(mapcar p obj~>master~>parameters~>value
-                list(p~>name p~>valueType lbVal(p~>value))))
+             list("master_bbox" car(mInfo))
+             list("master_counter" if(mInfo then cadr(mInfo) else "nil"))
+             list("parameters" masterParams)
              list("connections" foreach(mapcar it obj~>instTerms list(it~>name it~>net~>name)))))
       (typ=="mosaic" list(list("name" obj~>name) list("master" list(obj~>libName obj~>cellName obj~>viewName))
         list("xy" lbP(obj~>xy scale)) list("rows" obj~>rows) list("columns" obj~>columns)
@@ -114,15 +135,20 @@ procedure(lbView(lib cell)
     cv))
 
 procedure(lbExportCV(cv)
-  let((scale grid start out objs terms nets seen)
+  let((scale grid start out objs terms nets seen row lbMasterCache)
     start=cv~>modifiedCounter
     scale=cv~>DBUPerUU
     unless(cv~>userUnits=="micron" error("MVP requires micron user units"))
     grid=techGetMfgGridResolution(techGetTechFile(cv))
     seen=makeTable('lbSeen nil)
+    lbMasterCache=makeTable('lbMasterCache nil)
     objs=nil
     foreach(obj append(append(cv~>instances cv~>shapes) append(cv~>vias cv~>mosaics))
-      unless(seen[obj] objs=cons(lbObject(obj scale) objs) seen[obj]=t))
+      unless(seen[obj]
+        row=lbObject(obj scale)
+        when(boundp('ltObjCache) && ltObjCache ltObjCache[obj]=row)
+        objs=cons(row objs)
+        seen[obj]=t))
     terms=foreach(mapcar tr cv~>terminals
       list(tr~>name tr~>direction tr~>net~>name
         foreach(mapcar pin tr~>pins list(lbId(pin) pin~>name pin~>accessDir

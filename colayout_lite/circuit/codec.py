@@ -66,7 +66,8 @@ def view_ref(row):
 def decode_context(raw, snapshot):
     """No name/master matching, parameter rules or inferred pins."""
     try:
-        hierarchical = raw[0] == 'colayout-context-native-5'
+        dedup_hier = raw[0] == 'colayout-context-native-6'
+        hierarchical = dedup_hier or raw[0] == 'colayout-context-native-5'
         current = hierarchical or raw[0] in ('colayout-context-native-3', 'colayout-context-native-4')
         if (not current and raw[0] != 'colayout-context-native-2') or len(raw) != (9 if hierarchical else 8 if current else 7):
             raise ValueError('Unsupported native context version')
@@ -97,8 +98,24 @@ def decode_context(raw, snapshot):
         if len({inst.name for inst in physical.values()}) != len(physical):
             raise ValueError('Ambiguous Layout instance name')
         if source.session != snapshot.session:raise ValueError('Paired views belong to different sessions')
-        hierarchy = tuple(ReferenceScope(path=native_path(path),source=view_ref(ref),
-            instances=reference_instances(rows),ports=terminals(ports)) for path,ref,rows,ports in (raw[8] or [])) if hierarchical else ()
+        if dedup_hier:
+            defs_raw, occs_raw = raw[8] or ([], [])
+            defs = {}
+            for def_id, ref, rows, ports in defs_raw or []:
+                if def_id in defs:
+                    raise ValueError('Duplicate schematic definition id')
+                defs[def_id] = (view_ref(ref), reference_instances(rows), terminals(ports))
+            hierarchy = []
+            for path, def_id in occs_raw or []:
+                if def_id not in defs:
+                    raise ValueError('Missing schematic definition id')
+                s_ref, s_insts, s_ports = defs[def_id]
+                hierarchy.append(ReferenceScope(path=native_path(path), source=s_ref,
+                    instances=s_insts, ports=s_ports))
+            hierarchy = tuple(hierarchy)
+        else:
+            hierarchy = tuple(ReferenceScope(path=native_path(path),source=view_ref(ref),
+                instances=reference_instances(rows),ports=terminals(ports)) for path,ref,rows,ports in (raw[8] or [])) if hierarchical else ()
         circuit = CircuitContext(schema_version='colayout-circuit-4' if hierarchical else 'colayout-circuit-3' if current else 'colayout-circuit-2',
                                  pair_id=pair_id,source=source, instances=logical, ports=terminals(source_ports),
                                  bindings=tuple(bindings), native_check=report,hierarchy=hierarchy)

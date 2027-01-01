@@ -1,5 +1,43 @@
 ; Display-only abstraction. Root edits remain lbExportCV; hidden masters retain
 ; session-scoped version dependencies and are never flattened or saved here.
+unless(boundp('lbMasterMtimes) lbMasterMtimes=makeTable('lbMasterMtimes nil))
+
+; Refresh non-PCell direct child layout masters whose layout.oa changed on disk.
+; Strictly skips PCells, non-layout views, writable/dirty handles, and libraries
+; outside lbRoot (so read-only PDK cells are never touched). Uses disk mtime
+; caching so unchanged masters cost only a stat lookup.
+procedure(ltRefreshMasters(cv)
+  let((seen libAllowed rootPrefix rootLen m libName libPath allowed oaPath mtime prev refreshed)
+    seen=makeTable('ltRefreshSeen nil)
+    libAllowed=makeTable('ltRefreshLibOk nil)
+    rootPrefix=strcat(lbRoot "/")
+    rootLen=strlen(rootPrefix)
+    refreshed=0
+    foreach(inst append(cv~>instances cv~>mosaics)
+      m=inst~>master
+      when(m && dbIsId(m) && !seen[m]
+        seen[m]=t
+        when(m~>viewName=="layout" && m~>mode=="r" && !m~>modifiedButNotSaved
+             && !m~>isParamCell && !m~>superMaster
+          libName=m~>libName
+          allowed=libAllowed[libName]
+          when(null(allowed)
+            libPath=dbFullLibPath(libName)
+            allowed=if(libPath && strlen(libPath)>=rootLen && substring(libPath 1 rootLen)==rootPrefix
+                       then 'yes else 'no)
+            libAllowed[libName]=allowed)
+          when(allowed=='yes
+            oaPath=dbFullPath(m)
+            when(stringp(oaPath) && isFile(oaPath)
+              mtime=fileTimeModified(oaPath)
+              when(mtime
+                prev=lbMasterMtimes[oaPath]
+                unless(equal(prev mtime)
+                  when(dbRefreshCellView(m)
+                    refreshed=refreshed+1)
+                  lbMasterMtimes[oaPath]=mtime)))))))
+    refreshed))
+
 procedure(ltCChildren(cv) length(setof(i cv~>instances i~>objType=="inst"))+length(cv~>mosaics))
 procedure(ltCCheckDeps(deps)
   foreach(dep deps
@@ -43,8 +81,10 @@ procedure(ltCNode(cv depth expand)
         ; rows are needed for unresolved-master outlines. PCell failures are
         ; checked by ltCDep, with error labels retained for the client check.
         rows=foreach(mapcar o setof(o ltObjects(cv)
-          member(o~>objType list("inst" "mosaic")) ||
-          (o~>objType=="label" && o~>theLabel=="pcellEvalFailed")) lbObject(o scale))
+          (!(depth==0 && boundp('ltOmitRootInstRows) && ltOmitRootInstRows) && member(o~>objType list("inst" "mosaic"))) ||
+          (o~>objType=="label" && o~>theLabel=="pcellEvalFailed"))
+          if(depth==0 && boundp('ltObjCache) && ltObjCache && ltObjCache[o] then ltObjCache[o]
+          else lbObject(o scale)))
         foreach(o cv~>shapes lbRVisit(o list(list(0.0 0.0) "R0" 1.0) lbId(o) nil nil key 0)))
       figures=lbRFigures lbRScale=oldScale
       unless(collapsed
@@ -69,9 +109,14 @@ procedure(ltCNode(cv depth expand)
     key))
 
 procedure(ltCompactRead(lib cell)
-  let((cv root snapshot tech ltSeen ltNodes ltCSeen ltCDeps ltCProtected lbRScale lbRTech lbRStyles lbRSeen lbRFigures lbRUnsupported lbRCount styles)
+  let((cv root snapshot tech ltSeen ltNodes ltCSeen ltCDeps ltCProtected ltObjCache ltOmitRootInstRows ltParamDict ltParamRows lbRScale lbRTech lbRStyles lbRSeen lbRFigures lbRUnsupported lbRCount styles)
     cv=lbView(lib cell)
+    ltRefreshMasters(cv)
     when(length(cv~>shapes)>100000 error("Display primitive budget exceeded"))
+    ltObjCache=makeTable('ltObjCache nil)
+    ltOmitRootInstRows=t
+    ltParamDict=makeTable('ltParamDict nil)
+    ltParamRows=nil
     snapshot=lbExportCV(cv)
     ltCSeen=makeTable('ltCSeen nil) ltCSeen[cv]=t
     ltCDeps=list(list(lbId(cv) cv~>libName cv~>cellName cv~>viewName sprintf(nil "%L" cv~>modifiedCounter)))
@@ -85,8 +130,8 @@ procedure(ltCompactRead(lib cell)
     foreach(key lbRStyles styles=cons(list(key lbRStyles[key]) styles))
     tech=ltTechnology(lib cell) ltCCheckDeps(ltCDeps)
     unless(nth(6 snapshot)==sprintf(nil "%L" cv~>modifiedCounter) error("SOURCE_CHANGED_DURING_READ"))
-    list("colayout-lite-native-6" snapshot ltMeta(cv) ltCDeps tech
-      list(root ltNodes styles lbRUnsupported ltCProtected) ltRoutingRead(cv) ltGroupsRead(cv) ltMppRead(cv))))
+    list("colayout-lite-native-7" snapshot ltMeta(cv) ltCDeps tech
+      list(root ltNodes styles lbRUnsupported ltCProtected) ltRoutingRead(cv) ltGroupsRead(cv) ltMppRead(cv) reverse(ltParamRows))))
 
 procedure(ltWriteCompact(lib cell token)
   let((path port data)
@@ -97,7 +142,11 @@ procedure(ltWriteCompact(lib cell token)
     fprintf(port "%L\n" data) close(port) list(path)))
 
 procedure(ltWriteInstanceDisplay(lib cell uid token counter dependencies)
-  let((cv obj root path port data ltSeen ltNodes lbRScale lbRTech lbRStyles lbRSeen lbRFigures lbRUnsupported lbRCount styles)
+  let((cv obj root path port data ltSeen ltNodes ltObjCache ltOmitRootInstRows ltParamDict ltParamRows lbRScale lbRTech lbRStyles lbRSeen lbRFigures lbRUnsupported lbRCount styles)
+    ltObjCache=nil
+    ltOmitRootInstRows=nil
+    ltParamDict=nil
+    ltParamRows=nil
     cv=lbView(lib cell)
     ltCCheckDeps(dependencies)
     unless(counter==sprintf(nil "%L" cv~>modifiedCounter) error("SOURCE_CONFLICT"))

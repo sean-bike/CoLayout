@@ -86,13 +86,29 @@ def check_native_masters(graph):
         raise LiteError('PCELL_EVALUATION_FAILED','Virtuoso 器件生成失败，不能把错误标记当作正常器件导入。请先修复对应工艺环境。',failures=failures)
 
 
+def _restore_master_parameters(row, master_key, master_params):
+    """Restore deduplicated master parameter list into an instance native_row."""
+    if not master_key or master_key not in master_params:
+        return row
+    shared = master_params[master_key]
+    geom = row[6]
+    if not geom:
+        return row
+    restored_geom = [[k, shared if k == 'parameters' and v is None else v] for k, v in geom]
+    return [*row[:6], restored_geom]
+
+
 def decode(raw):
-    if raw[0] not in ('colayout-lite-native-1','colayout-lite-native-2','colayout-lite-native-3','colayout-lite-native-4','colayout-lite-native-5','colayout-lite-native-6'):raise ValueError('Unsupported native protocol')
+    if raw[0] not in ('colayout-lite-native-1','colayout-lite-native-2','colayout-lite-native-3','colayout-lite-native-4','colayout-lite-native-5','colayout-lite-native-6','colayout-lite-native-7'):raise ValueError('Unsupported native protocol')
     snap,meta,deps,tech,graph=raw[1:6];check_native_masters(graph);profile=decode_technology(tech)
+    master_params=dict(raw[9] or []) if raw[0]=='colayout-lite-native-7' and len(raw)>9 else {}
     session,handle,root,libpath,lib,cell,counter,dirty,ts,dbu,grid,rows,terms,nets,opaque=snap
-    metas={p[0]:p for p in meta};objects={};id_to_uid={}
+    metas={p[0]:p for p in meta or []};objects={};id_to_uid={}
     for row in rows or []:
-        ident,kind,bounds,lpp,net,props,geometry=row;m=metas[ident];g=dict(geometry or [])
+        m=metas[row[0]]
+        if master_params and row[1]=='inst':
+            row=_restore_master_parameters(row,m[4],master_params)
+        ident,kind,bounds,lpp,net,props,geometry=row;g=dict(geometry or [])
         uid=m[1] or 'session:'+ident;id_to_uid[ident]=uid
         reason='missing_persistent_identity' if not m[1] else None
         shape=None;placement=None
@@ -156,7 +172,7 @@ def decode(raw):
         dependency_scheme='native_versions' if compact else 'geometry',protected_dependencies=(graph[4] or []) if compact else None,
         pins=pins,terminals=terminals,opaque_counts=dict(zip(['mosaics','figGroups','routes','blockages','groups'],map(int,opaque))),
         display={'root':graph[0],'nodes':node_map,'styles':graph[2],'unsupported':graph[3] or []},technology_fingerprint=profile.native_fingerprint,
-        text_owners={id_to_uid[m[0]]:m[8] for m in meta if len(m)>8 and m[8] and id_to_uid[m[0]] in objects and m[8] in objects})
+        text_owners={id_to_uid[m[0]]:m[8] for m in meta or [] if len(m)>8 and m[8] and id_to_uid[m[0]] in objects and m[8] in objects})
     from .routing import decode_routes,validate_membership
     if len(raw)>6:snapshot=snapshot.model_copy(update={'routes':decode_routes(raw[6])})
     if len(raw)>7:

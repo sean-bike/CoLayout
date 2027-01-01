@@ -356,7 +356,8 @@ class Adapter:
 
         current, profile = self.read(w.baseline.library, w.baseline.cell)
         raw = self.native.read(w.baseline.library, w.baseline.cell)
-        flat, _ = decode(raw[:8])
+        flat_raw = [*raw[:8], [], raw[9]] if len(raw) > 9 else raw[:8]
+        flat, _ = decode(flat_raw)
         flat = apply_profile_permissions(flat, profile)
         result = rebase_mpp(w, flat, current, profile)
         self.save(result)

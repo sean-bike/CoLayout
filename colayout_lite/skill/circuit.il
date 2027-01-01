@@ -60,11 +60,13 @@ procedure(lcPorts(cv)
 
 ; Preserve CDF values verbatim. No callbacks, expression evaluation or matching.
 procedure(lcParameters(inst)
-  let((cdf explicit)
+  let((cdf propTbl explicit)
     cdf=cdfGetInstCDF(inst)
     if(cdf then
+      propTbl=when(inst~>prop makeTable('lcPropTbl nil))
+      when(propTbl foreach(prop inst~>prop propTbl[prop~>name]=prop))
       list("captured" foreach(mapcar param cdf~>parameters
-        explicit=car(setof(prop inst~>prop prop~>name==param~>name))
+        explicit=when(propTbl propTbl[param~>name])
         list(param~>name param~>type param~>units lbVal(param~>value) lbVal(param~>defValue)
           if(explicit then "instance_property" else "effective_cdf")
           when(explicit lbVal(explicit~>value)))))
@@ -86,37 +88,79 @@ procedure(lcPathRows(paths)
 
 procedure(lcNativePaths(inst) lcPathRows(bndGetBoundObjects(inst)))
 
+procedure(lcKeyAtom(v)
+  let((s)
+    s=if(stringp(v) then v else sprintf(nil "%L" v))
+    sprintf(nil "%d:%s" strlen(s) s)))
+
+procedure(lcSegKey(seg)
+  buildString(foreach(mapcar v seg lcKeyAtom(v)) ","))
+
 ; Capture only owning schematic views already present in the native binder.
 ; A leaf binding does not authorize descent into that leaf's master.
-procedure(lcHierarchy(layout)
-  let((records prefix cv converted)
+; Deduplicates occurrences with O(1) hash lookup and reads each unique
+; schematic cellview exactly once.
+procedure(lcHierarchy(layout @optional pathCache)
+  let((seenPrefix cvDefs defRows occRows defSeq rawPaths converted pathLen revPrefix prefixKey cv defId seg)
+    seenPrefix=makeTable('lcPrefixSeen nil)
+    cvDefs=makeTable('lcCvDefs nil)
+    defSeq=0
     foreach(inst append(layout~>instances layout~>mosaics)
-      foreach(path bndGetBoundObjects(inst)
-        prefix=nil converted=car(lcPathRows(list(path)))
-        for(index 0 length(path)-1
-          cv=car(nth(index path))~>cellView
-          when(prefix && !assoc(prefix records)
-            lbCheckPath(cv~>libName)
-            records=cons(list(prefix cv sprintf(nil "%L" cv~>modifiedCounter)
-              lcReferenceRows(cv) lcPorts(cv)) records))
-          prefix=append(prefix list(nth(index converted))))))
-    reverse(records)))
+      rawPaths=bndGetBoundObjects(inst)
+      converted=lcPathRows(rawPaths)
+      when(pathCache pathCache[inst]=converted)
+      foreach(pair mapcar('list rawPaths converted)
+        let((rawPath convPath)
+          rawPath=car(pair) convPath=cadr(pair)
+          pathLen=length(rawPath)
+          revPrefix=nil prefixKey=""
+          for(index 0 pathLen-1
+            cv=car(nth(index rawPath))~>cellView
+            when(revPrefix && !seenPrefix[prefixKey]
+              seenPrefix[prefixKey]=t
+              defId=cvDefs[cv]
+              unless(defId
+                lbCheckPath(cv~>libName)
+                defSeq=defSeq+1
+                defId=sprintf(nil "%d" defSeq)
+                cvDefs[cv]=defId
+                defRows=cons(list(defId cv sprintf(nil "%L" cv~>modifiedCounter)
+                  lcReferenceRows(cv) lcPorts(cv)) defRows))
+              occRows=cons(list(reverse(revPrefix) defId) occRows))
+            seg=nth(index convPath)
+            revPrefix=cons(seg revPrefix)
+            prefixKey=if(prefixKey=="" then lcSegKey(seg) else strcat(prefixKey "/" lcSegKey(seg)))))))
+    list(reverse(defRows) reverse(occRows))))
 
-procedure(lcHierarchyStable(records)
-  let((ok cv)
-    ok=t
-    foreach(record records
-      cv=nth(1 record)
-      unless(equal(nth(2 record) sprintf(nil "%L" cv~>modifiedCounter))
-        && equal(nth(3 record) lcReferenceRows(cv)) && equal(nth(4 record) lcPorts(cv)) ok=nil))
+procedure(lcHierarchyStable(hier)
+  let((ok defRows cv)
+    ok=t defRows=car(hier)
+    foreach(def defRows
+      cv=nth(1 def)
+      unless(dbIsId(cv) && equal(nth(2 def) sprintf(nil "%L" cv~>modifiedCounter))
+        ok=nil))
     ok))
 
-procedure(lcHierarchyRows(records)
-  foreach(mapcar record records
-    let((cv)
-      cv=nth(1 record)
-      list(car(record) list(cv~>libName cv~>cellName cv~>viewName lbSession nth(2 record))
-        nth(3 record) nth(4 record)))))
+procedure(lcHierarchyPayload(hier)
+  let((defRows occRows defs)
+    defRows=car(hier) occRows=cadr(hier)
+    defs=foreach(mapcar d defRows
+      let((cv)
+        cv=nth(1 d)
+        list(car(d) list(cv~>libName cv~>cellName cv~>viewName lbSession nth(2 d))
+          nth(3 d) nth(4 d))))
+    list(defs occRows)))
+
+procedure(lcHierarchyRows(hier)
+  let((defRows occRows defTbl)
+    defRows=car(hier) occRows=cadr(hier)
+    defTbl=makeTable('lcDefLookup nil)
+    foreach(d defRows defTbl[car(d)]=d)
+    foreach(mapcar occ occRows
+      let((d cv)
+        d=defTbl[cadr(occ)] cv=nth(1 d)
+        list(car(occ) list(cv~>libName cv~>cellName cv~>viewName lbSession nth(2 d))
+          nth(3 d) nth(4 d))))))
 
 procedure(lcReportText(path)
   let((port line text)
@@ -125,7 +169,7 @@ procedure(lcReportText(path)
     unwindProtect(progn(while(gets(line port) text=strcat(text line)) text) close(port))))
 
 procedure(lcCaptureNative(schematic layout lib cell token)
-  let((schCounter layCounter snapshot sourceRows sourcePorts hierarchy layoutRows source reportPath reportOK report context)
+  let((schCounter layCounter snapshot sourceRows sourcePorts hierarchy pathCache layoutRows source reportPath reportOK report context stableOk)
     unless(layout~>libName==lib && layout~>cellName==cell error("NATIVE_CONTEXT_TARGET_MISMATCH"))
     lbCheckPath(schematic~>libName)
     schCounter=schematic~>modifiedCounter layCounter=layout~>modifiedCounter
@@ -134,11 +178,12 @@ procedure(lcCaptureNative(schematic layout lib cell token)
       sprintf(nil "%L" schCounter))
     sourceRows=lcReferenceRows(schematic)
     sourcePorts=lcPorts(schematic)
-    hierarchy=lcHierarchy(layout)
+    pathCache=makeTable('lcPathCache nil)
+    hierarchy=lcHierarchy(layout pathCache)
     layoutRows=foreach(mapcar inst append(layout~>instances layout~>mosaics)
       list(or(inst~>colayoutObjectId strcat("session:" lbId(inst))) inst~>name
         list(inst~>libName inst~>cellName inst~>viewName)
-        ltCChildren(inst~>master) lcInstanceTerms(inst) lcNativePaths(inst)))
+        ltCChildren(inst~>master) lcInstanceTerms(inst) pathCache[inst]))
     snapshot=ltCompactRead(lib cell)
     unless(equal(schCounter schematic~>modifiedCounter) && equal(layCounter layout~>modifiedCounter)
       error("SOURCE_CHANGED_DURING_READ"))
@@ -148,11 +193,12 @@ procedure(lcCaptureNative(schematic layout lib cell token)
       ?unboundInsts t ?connectivity nil ?nameDiff nil ?dummyDiff nil ?busTermDiff nil
       ?logFileName reportPath ?appendToLog nil)
     report=lcReportText(reportPath)
-    context=list("colayout-context-native-5" source sourceRows sourcePorts
-      layoutRows lcPorts(layout) list(reportOK report
-        equal(schCounter schematic~>modifiedCounter) && equal(layCounter layout~>modifiedCounter)
-        && equal(sourceRows lcReferenceRows(schematic)) && equal(sourcePorts lcPorts(schematic))
-        && lcHierarchyStable(hierarchy)) token lcHierarchyRows(hierarchy))
+    stableOk=equal(schCounter schematic~>modifiedCounter)
+      && equal(layCounter layout~>modifiedCounter)
+      && lcHierarchyStable(hierarchy)
+    context=list("colayout-context-native-6" source sourceRows sourcePorts
+      layoutRows lcPorts(layout) list(reportOK report stableOk)
+      token lcHierarchyPayload(hierarchy))
     list("colayout-paired-native-3" snapshot context)))
 
 procedure(lcWritePaired(lib cell schLib schCell schView token)
