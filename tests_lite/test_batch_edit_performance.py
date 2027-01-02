@@ -84,3 +84,39 @@ def test_window_only_exempts_its_owner(source, tech, missing):  # noqa: F811
     rows, unknown = PolicyGeometry(staged, tech, objects).candidates('r', 'M1', None, area)
     hits = [uid for uid, obstacle, _ in rows if obstacle.intersection(area).area]
     assert hits + unknown == ['j']
+
+
+def test_own_interface_actions_are_batch_eligible():
+    from colayout_lite.agent_tools.batch_edits import eligible
+    from colayout_lite.agent_tools.contract import Edit
+
+    base = [rect(i * 0.3) for i in range(5)]
+    own = [
+        Operation(action='set_region_pin', uid='p', params={}),
+        Operation(action='resize_region', uid='r', params={}),
+        Operation(action='set_region', uid='r', params={}),
+    ]
+    token = 's' * 16
+    assert eligible(Edit(session_token=token, expected_revision=1, operations=base + own))
+    assert not eligible(Edit(session_token=token, expected_revision=1, operations=own))
+    assert not eligible(Edit(session_token=token, expected_revision=1, operations=base + own + [
+        Operation(action='set_child_region', uid='c', params={})
+    ]))
+    assert not eligible(Edit(session_token=token, expected_revision=1, mode='status', operations=base + own))
+
+
+def test_window_validate_caches_owner_bounds(source, tech, monkeypatch):  # noqa: F811
+    import colayout_lite.native_routing_windows as nrw
+
+    second = window.model_copy(update={'params': dict(bounds_um=[.1, .1, .3, .3], layers=['M2'])})
+    staged, _ = prepare_local(source, tech, 'r', [window, second])
+    calls = []
+    orig = nrw.object_bounds
+
+    def counting(w, obj, profile):
+        calls.append(obj.uid)
+        return orig(w, obj, profile)
+
+    monkeypatch.setattr(nrw, 'object_bounds', counting)
+    nrw.validate(staged, tech)
+    assert calls == ['i']

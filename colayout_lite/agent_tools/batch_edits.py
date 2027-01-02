@@ -1,7 +1,7 @@
 """Prepare large local batches off the UI thread; publish once on the owner thread.
 
 Every operation still runs the ordinary domain validation in order. Only
-direct-object edits and object-scoped routing windows use this lane; child
+direct-object edits, routing windows and own-region interfaces use this lane; child
 frame transforms retain their existing rigid-pose transaction semantics.
 """
 from threading import Event
@@ -18,6 +18,7 @@ _WINDOW_ACTIONS = {
     'create_native_routing_window', 'set_native_routing_window',
     'delete_native_routing_window', 'set_native_blocked_layers',
 }
+_OWN_INTERFACE_ACTIONS = {'set_region_pin', 'resize_region', 'set_region'}
 
 
 def eligible(args):
@@ -26,7 +27,8 @@ def eligible(args):
     from ..layout_helpers.contracts import SLOW_ACTIONS
     return (args.mode == 'apply' and len(args.operations) >= 8
             and all(op.action in EDIT_ACTIONS and op.action not in SLOW_ACTIONS
-                    and (op.action in COMMANDS or op.action in _WINDOW_ACTIONS) for op in args.operations))
+                    and (op.action in COMMANDS or op.action in _WINDOW_ACTIONS or op.action in _OWN_INTERFACE_ACTIONS)
+                    for op in args.operations))
 
 
 def submit(session, lease, args):
@@ -53,7 +55,7 @@ def submit(session, lease, args):
         from .edit_adoption import adopt_edit
         candidate,result=value
         def validate(merged):
-            if any(op.action in _WINDOW_ACTIONS for op in args.operations):
+            if any(op.action in _WINDOW_ACTIONS or op.action in _OWN_INTERFACE_ACTIONS for op in args.operations):
                 from ..regions.constraints import validate_workspace
                 validate_workspace(merged,profile)
         from .. import edit_metrics

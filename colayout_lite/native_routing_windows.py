@@ -48,18 +48,21 @@ def describe(workspace,row,profile,objects=None):
 
 def validate(workspace,profile):
     if not workspace.local_data.native_routing_windows:return
-    objects=projected(workspace);allowed=set(metals(profile))
+    objects=projected(workspace);allowed=set(metals(profile));owners={}
     for row in workspace.local_data.native_routing_windows.values():
         obj=objects.get(row.owner_uid)
-        if (obj is None or obj.placement is None or not is_hierarchical_instance(workspace,obj)
+        if row.owner_uid not in owners and (obj is None or obj.placement is None or not is_hierarchical_instance(workspace,obj)
                 or workspace.layout_connectivity is None or row.owner_uid not in workspace.layout_connectivity.instances):
             raise LiteError('NATIVE_WINDOW_OWNER_INVALID','豁免区所属对象必须仍是原生层次模块。',id=row.id,owner_uid=row.owner_uid)
         if not row.layers or set(row.layers)-allowed:
             raise LiteError('UNKNOWN_ROUTING_METAL',id=row.id)
-        owner=object_bounds(workspace,obj,profile)
+        if row.owner_uid not in owners:
+            owners[row.owner_uid]=object_bounds(workspace,obj,profile)
+        owner=owners[row.owner_uid]
         if owner is None:raise LiteError('OBJECT_BOUNDS_MISSING',row.owner_uid)
         bounds=world_bounds(workspace,row,objects)
-        if polygon_box(*bounds[0],*bounds[1]).intersection(polygon_box(*owner[0],*owner[1])).area<=1e-9:
+        # Integer DBU rectangles must share positive length on both axes.
+        if any(max(bounds[0][i],owner[0][i]) >= min(bounds[1][i],owner[1][i]) for i in range(2)):
             raise LiteError('NATIVE_WINDOW_OUTSIDE_OWNER','豁免区须覆盖所属原生模块的部分范围。',id=row.id,owner_uid=row.owner_uid)
 
 

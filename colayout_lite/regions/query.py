@@ -6,7 +6,7 @@ from ..model import LiteError
 from ..geometry_memo import GeometryMemo
 from math import floor,ceil
 
-_bounds_cache=GeometryMemo(entries=4096)
+_bounds_cache=GeometryMemo(entries=16384)
 
 
 def object_bounds(w,obj,profile):
